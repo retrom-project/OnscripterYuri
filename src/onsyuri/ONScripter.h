@@ -139,6 +139,7 @@ public:
     }
     bool isHostReady() const { return current_mode == NORMAL_MODE && host_restore_status != 1; }
     bool didHostRestoreFail() const { return host_restore_status < 0; }
+    void flushHostSaveData() { if (isHostReady()) saveAll(); }
 
     // ----------------------------------------
     // Commands

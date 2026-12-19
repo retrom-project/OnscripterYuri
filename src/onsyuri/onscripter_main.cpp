@@ -325,6 +325,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE void onsyuri_host_set_restore_slot(int slot)
 {
     ons.setHostRestoreSlot(slot);
 }
+
+extern "C" EMSCRIPTEN_KEEPALIVE void onsyuri_host_flush_save_data()
+{
+    ons.flushHostSaveData();
+}
 #endif
 
 void parseOption(int argc, char *argv[]) {
