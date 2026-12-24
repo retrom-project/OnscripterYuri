@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - name: Validate fork source contract
         run: python3 .github/rpg-runtime/verify-source.py
-      - name: Verify host TextHook C++11 unit tests
+      - name: Verify host TextHook and FontInfo C++11 unit tests
         run: |
           g++ -std=c++11 -Wall -Wextra -Werror \
             -I src/onsyuri \
@@ -33,6 +33,13 @@ jobs:
             tests/ons_text_hook_test.cpp \
             -o "$RUNNER_TEMP/ons_text_hook_test"
           "$RUNNER_TEMP/ons_text_hook_test"
+          g++ -std=c++11 -Wall -Wextra -Werror \
+            -I tests/stubs \
+            -I src/onsyuri \
+            src/onsyuri/FontInfo.cpp \
+            tests/font_info_layout_test.cpp \
+            -o "$RUNNER_TEMP/font_info_layout_test"
+          "$RUNNER_TEMP/font_info_layout_test"
       - name: Build Web assets
         run: .github/rpg-runtime/build-web.sh "$RUNNER_TEMP/rpg-runtime-output"
       - name: Validate candidate assets

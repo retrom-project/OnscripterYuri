@@ -205,11 +205,19 @@ void TestDialogueRewriterAndTags() {
     assert(table.RewriteDialogueLine("おはよう\\", out) && out == "早上好\\");
     assert(table.RewriteDialogueLine("おはよう/", out) && out == "早上好/");
 
-    // 2. Leading [tag] and [tag/param].
+    // 2. Leading [tag], [tag/param], and [tag|param].
     assert(table.RewriteDialogueLine("[アリス]おはよう@", out) &&
            out == "[爱丽丝]早上好@");
     assert(table.RewriteDialogueLine("[アリス/voice01]おはよう\\", out) &&
            out == "[爱丽丝/voice01]早上好\\");
+    assert(table.RewriteDialogueLine("[アリス|voice01]おはよう\\", out) &&
+           out == "[爱丽丝|voice01]早上好\\");
+    assert(table.RewriteDialogueLine("[アリス|]おはよう@", out) &&
+           out == "[爱丽丝|]早上好@");
+    assert(table.RewriteDialogueLine("[幻世|]おはよう@", out) &&
+           out == "[幻世|]早上好@");
+    assert(table.RewriteDialogueLine("[幻世|vo001]おはよう@", out) &&
+           out == "[幻世|vo001]早上好@");
 
     // 3. Leading 【tag】 (both separated and full-line key).
     assert(table.RewriteDialogueLine("【アリス】おはよう@", out) &&
@@ -371,6 +379,158 @@ void TestFramingAndEncodingRoundTrip() {
            "选项一");
 }
 
+void TestPipeSpeakerTagsAndUnchangedTagFraming() {
+    SJIS2UTF16 sjis;
+    sjis.init();
+
+    std::vector<std::pair<std::string, std::string> > speakers;
+    speakers.push_back(std::make_pair("アリス", "爱丽丝"));
+    speakers.push_back(std::make_pair("幻世", "幻世")); // identity mapping -> unchanged
+    speakers.push_back(std::make_pair("ポ", "波"));     // SJIS 0x83 0x7C (2nd byte is '|')
+
+    std::vector<std::pair<std::string, std::string> > by_id;
+    std::vector<std::pair<std::string, std::string> > by_text;
+    by_text.push_back(std::make_pair("おはよう", "早上好"));
+    by_text.push_back(std::make_pair("元気？", "还好吗？"));
+
+    std::vector<std::uint8_t> payload = BuildPayload(0u, speakers, by_id, by_text);
+    OnsTextHook::TextHookTable table;
+    assert(table.Load(&payload[0], payload.size()));
+
+    std::string framed;
+
+    // 1. Unchanged [幻世|] with translated body: raw SJIS tag emitted verbatim
+    //    WITHOUT \x0E...\x0F so *pretext split $0,"|",$name,$voice stays intact.
+    std::string raw_pipe_tag = EncodeUtf8ToCoding("[幻世|]", &sjis);
+    std::string raw_pipe_line = raw_pipe_tag + EncodeUtf8ToCoding("おはよう@", &sjis);
+    assert(table.RewriteScriptDialogueLine(raw_pipe_line.c_str(), &sjis, false, framed));
+    std::string expected_pipe = raw_pipe_tag;
+    expected_pipe.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_pipe.append("早上好");
+    expected_pipe.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_pipe.push_back('@');
+    assert(framed == expected_pipe);
+    assert(framed.find(OnsTextHook::kUtf8ShiftOut) == raw_pipe_tag.size());
+    assert(OnsTextHook::DecodeScriptBytesToUtf8(framed.data(), framed.size(), &sjis) ==
+           "[幻世|]早上好@");
+
+    // 2. Unchanged [未登録|vo001] with translated body -> no \x0E/\x0F in tag.
+    std::string raw_unmapped_tag = EncodeUtf8ToCoding("[未登録|vo001]", &sjis);
+    std::string raw_unmapped_line = raw_unmapped_tag + EncodeUtf8ToCoding("元気？\\", &sjis);
+    assert(table.RewriteScriptDialogueLine(raw_unmapped_line.c_str(), &sjis, false, framed));
+    std::string expected_unmapped = raw_unmapped_tag;
+    expected_unmapped.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_unmapped.append("还好吗？");
+    expected_unmapped.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_unmapped.push_back('\\');
+    assert(framed == expected_unmapped);
+
+    // 3. Empty speaker before '|' ([|vo001]おはよう@) -> unchanged raw tag.
+    std::string raw_empty_spk = "[|vo001]" + EncodeUtf8ToCoding("おはよう@", &sjis);
+    assert(table.RewriteScriptDialogueLine(raw_empty_spk.c_str(), &sjis, false, framed));
+    std::string expected_empty_spk = "[|vo001]";
+    expected_empty_spk.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_empty_spk.append("早上好");
+    expected_empty_spk.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_empty_spk.push_back('@');
+    assert(framed == expected_empty_spk);
+
+    // 4. Leading style control + unchanged [幻世|] tag.
+    std::string raw_color_tag = "#ff0000" + raw_pipe_tag;
+    std::string raw_color_line = raw_color_tag + EncodeUtf8ToCoding("おはよう@", &sjis);
+    assert(table.RewriteScriptDialogueLine(raw_color_line.c_str(), &sjis, false, framed));
+    std::string expected_color = raw_color_tag;
+    expected_color.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_color.append("早上好");
+    expected_color.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_color.push_back('@');
+    assert(framed == expected_color);
+
+    // 5. Unchanged lenticular 【幻世】 with translated body -> raw SJIS 【幻世】 preserved.
+    std::string raw_lent_tag = EncodeUtf8ToCoding("【幻世】", &sjis);
+    std::string raw_lent_line = raw_lent_tag + EncodeUtf8ToCoding("おはよう@", &sjis);
+    assert(table.RewriteScriptDialogueLine(raw_lent_line.c_str(), &sjis, true, framed));
+    std::string expected_lent = raw_lent_tag;
+    expected_lent.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_lent.append("早上好");
+    expected_lent.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_lent.push_back('@');
+    assert(framed == expected_lent);
+
+    // 6. Translated speaker with '|' param ([アリス|vo001] and [アリス|]):
+    //    '|' and params stay OUTSIDE \x0E...\x0F!
+    std::string raw_trans_pipe = EncodeUtf8ToCoding("[アリス|vo001]おはよう@", &sjis);
+    assert(table.RewriteScriptDialogueLine(raw_trans_pipe.c_str(), &sjis, false, framed));
+    std::string expected_trans_pipe = "[";
+    expected_trans_pipe.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_trans_pipe.append("爱丽丝");
+    expected_trans_pipe.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_trans_pipe.append("|vo001]");
+    expected_trans_pipe.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_trans_pipe.append("早上好");
+    expected_trans_pipe.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_trans_pipe.push_back('@');
+    assert(framed == expected_trans_pipe);
+
+    std::string raw_trans_pipe_empty = EncodeUtf8ToCoding("[アリス|]元気？@", &sjis);
+    assert(table.RewriteScriptDialogueLine(raw_trans_pipe_empty.c_str(), &sjis, false, framed));
+    std::string expected_trans_pipe_empty = "[";
+    expected_trans_pipe_empty.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_trans_pipe_empty.append("爱丽丝");
+    expected_trans_pipe_empty.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_trans_pipe_empty.append("|]");
+    expected_trans_pipe_empty.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_trans_pipe_empty.append("还好吗？");
+    expected_trans_pipe_empty.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_trans_pipe_empty.push_back('@');
+    assert(framed == expected_trans_pipe_empty);
+
+    // 7. Translated speaker with '|' param and untranslated body (tag_only_changed).
+    std::string raw_tag_only_tail = EncodeUtf8ToCoding("未翻訳@", &sjis);
+    std::string raw_tag_only_pipe = EncodeUtf8ToCoding("[アリス|vo002]", &sjis) + raw_tag_only_tail;
+    assert(table.RewriteScriptDialogueLine(raw_tag_only_pipe.c_str(), &sjis, false, framed));
+    std::string expected_tag_only_pipe = "[";
+    expected_tag_only_pipe.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_tag_only_pipe.append("爱丽丝");
+    expected_tag_only_pipe.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_tag_only_pipe.append("|vo002]");
+    expected_tag_only_pipe.append(raw_tag_only_tail);
+    assert(framed == expected_tag_only_pipe);
+
+    // 8. Translated speaker with non-ASCII SJIS param after '|' ([アリス|笑顔]おはよう@):
+    //    raw SJIS param bytes after '|' are preserved verbatim.
+    std::string raw_sjis_param = EncodeUtf8ToCoding("|笑顔]", &sjis);
+    std::string raw_non_ascii_param = EncodeUtf8ToCoding("[アリス", &sjis) + raw_sjis_param +
+                                      EncodeUtf8ToCoding("おはよう@", &sjis);
+    assert(table.RewriteScriptDialogueLine(raw_non_ascii_param.c_str(), &sjis, false, framed));
+    std::string expected_non_ascii_param = "[";
+    expected_non_ascii_param.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_non_ascii_param.append("爱丽丝");
+    expected_non_ascii_param.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_non_ascii_param.append(raw_sjis_param);
+    expected_non_ascii_param.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_non_ascii_param.append("早上好");
+    expected_non_ascii_param.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_non_ascii_param.push_back('@');
+    assert(framed == expected_non_ascii_param);
+
+    // 9. SJIS 2-byte character whose trail byte is 0x7C ('|') inside speaker name:
+    //    0x83 0x7C ('ポ') must NOT be mistaken for the '|' delimiter.
+    std::string raw_7c_line = EncodeUtf8ToCoding("[ポ|vo003]おはよう@", &sjis);
+    assert(raw_7c_line.size() >= 3u && static_cast<unsigned char>(raw_7c_line[2]) == 0x7Cu);
+    assert(table.RewriteScriptDialogueLine(raw_7c_line.c_str(), &sjis, false, framed));
+    std::string expected_7c = "[";
+    expected_7c.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_7c.append("波");
+    expected_7c.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_7c.append("|vo003]");
+    expected_7c.push_back(OnsTextHook::kUtf8ShiftOut);
+    expected_7c.append("早上好");
+    expected_7c.push_back(OnsTextHook::kUtf8ShiftIn);
+    expected_7c.push_back('@');
+    assert(framed == expected_7c);
+}
+
 void TestDoubleTranslationGuardAndDeterminism() {
     std::vector<std::pair<std::string, std::string> > speakers;
     std::vector<std::pair<std::string, std::string> > by_id;
@@ -444,6 +604,7 @@ int main() {
     TestBinaryParsingAndErrorBounds();
     TestDialogueRewriterAndTags();
     TestFramingAndEncodingRoundTrip();
+    TestPipeSpeakerTagsAndUnchangedTagFraming();
     TestDoubleTranslationGuardAndDeterminism();
     TestConvUtf8ToUtf16Safety();
     std::printf("All OnsTextHook C++11 unit tests passed!\n");

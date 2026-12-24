@@ -1433,6 +1433,9 @@ ButtonLink *ONScripter::getSelectableSentence( char *buffer, FontInfo *info, boo
     int current_text_xy[2];
     current_text_xy[0] = info->xy[0];
     current_text_xy[1] = info->xy[1];
+    int current_line_offset_xy[2];
+    current_line_offset_xy[0] = info->line_offset_xy[0];
+    current_line_offset_xy[1] = info->line_offset_xy[1];
     
     ButtonLink *bl = new ButtonLink();
     bl->button_type = ButtonLink::TMP_SPRITE_BUTTON;
@@ -1461,10 +1464,14 @@ ButtonLink *ONScripter::getSelectableSentence( char *buffer, FontInfo *info, boo
     bl->select_rect = bl->image_rect = ai->pos;
 
     info->newLine();
-    if (info->getTateyokoMode() == FontInfo::YOKO_MODE)
+    if (info->getTateyokoMode() == FontInfo::YOKO_MODE) {
         info->xy[0] = current_text_xy[0];
-    else
+        info->line_offset_xy[0] = current_line_offset_xy[0];
+    }
+    else {
         info->xy[1] = current_text_xy[1];
+        info->line_offset_xy[1] = current_line_offset_xy[1];
+    }
 
     dirty_rect.add( bl->image_rect );
     

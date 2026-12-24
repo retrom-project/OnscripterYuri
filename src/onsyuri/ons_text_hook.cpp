@@ -559,8 +559,16 @@ bool RewriteDialogueChunk(TextHookTable &table, const std::string &chunk,
     return false;
 }
 
+bool IsAllAscii(const std::string &s) {
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (static_cast<unsigned char>(s[i]) >= 0x80u) return false;
+    }
+    return true;
+}
+
 bool RewriteSpeakerTagInner(TextHookTable &table, const std::string &inner,
-                            std::string &out) {
+                            std::string &out, std::size_t &param_offset) {
+    param_offset = std::string::npos;
     if (inner.empty() || table.IsTranslatedOutput(inner)) return false;
 
     std::string translated;
@@ -577,10 +585,10 @@ bool RewriteSpeakerTagInner(TextHookTable &table, const std::string &inner,
         }
     }
 
-    const std::size_t slash = inner.find('/');
-    if (slash != std::string::npos && slash > 0) {
-        std::string name = inner.substr(0, slash);
-        std::string params = inner.substr(slash);
+    const std::size_t delim = inner.find_first_of("/|");
+    if (delim != std::string::npos && delim > 0) {
+        std::string name = inner.substr(0, delim);
+        std::string params = inner.substr(delim);
         if (!table.IsTranslatedOutput(name) &&
             table.ResolveSpeaker(name, translated)) {
             std::string unwrapped;
@@ -590,6 +598,7 @@ bool RewriteSpeakerTagInner(TextHookTable &table, const std::string &inner,
             if (!translated.empty() && translated != name) {
                 table.RecordTranslatedOutput(translated);
                 table.RecordTranslatedOutput(WrapLenticularIfNeeded(translated));
+                param_offset = translated.size();
                 out = translated + params;
                 return true;
             }
@@ -597,6 +606,85 @@ bool RewriteSpeakerTagInner(TextHookTable &table, const std::string &inner,
     }
     return false;
 }
+
+bool FindRawLeadingTagSpan(const char *raw, std::size_t raw_len,
+                           std::size_t start_offset,
+                           const Coding2UTF16 *coding,
+                           bool expect_lenticular,
+                           std::size_t &raw_close_end,
+                           std::size_t &raw_param_delim) {
+    raw_close_end = 0;
+    raw_param_delim = std::string::npos;
+    if (!raw || !coding || start_offset >= raw_len) return false;
+    if (!expect_lenticular) {
+        if (raw[start_offset] != '[') return false;
+        std::size_t i = start_offset + 1u;
+        while (i < raw_len) {
+            char c = raw[i];
+            if (c == ']') {
+                raw_close_end = i + 1u;
+                return true;
+            }
+            unsigned char b = static_cast<unsigned char>(c);
+            if (b > 0x80u && b != 0xFFu &&
+                !coding->isHalfwidthKatakana(b) && i + 1u < raw_len) {
+                i += 2u;
+                continue;
+            }
+            if ((c == '/' || c == '|') &&
+                raw_param_delim == std::string::npos) {
+                raw_param_delim = i;
+            }
+            ++i;
+        }
+        return false;
+    }
+
+    if (start_offset + 2u > raw_len ||
+        raw[start_offset] != Coding2UTF16::bracket[0] ||
+        raw[start_offset + 1u] != Coding2UTF16::bracket[1]) {
+        return false;
+    }
+    std::size_t i = start_offset + 2u;
+    while (i + 1u < raw_len) {
+        if (raw[i] == Coding2UTF16::bracket[2] &&
+            raw[i + 1u] == Coding2UTF16::bracket[3]) {
+            raw_close_end = i + 2u;
+            return true;
+        }
+        unsigned char b = static_cast<unsigned char>(raw[i]);
+        if (b > 0x80u && b != 0xFFu &&
+            !coding->isHalfwidthKatakana(b) && i + 1u < raw_len) {
+            i += 2u;
+        } else {
+            ++i;
+        }
+    }
+    return false;
+}
+
+struct RewriteMeta {
+    bool body_changed;
+    bool tag_only_changed;
+    bool has_leading_tag;
+    bool leading_tag_changed;
+    bool leading_tag_is_lenticular;
+    bool translated_tag_has_params;
+    std::size_t leading_pre_ctrl_len;
+    std::size_t leading_tag_param_seg_index;
+    std::size_t leading_tag_end_seg_index;
+
+    RewriteMeta()
+        : body_changed(false),
+          tag_only_changed(false),
+          has_leading_tag(false),
+          leading_tag_changed(false),
+          leading_tag_is_lenticular(false),
+          translated_tag_has_params(false),
+          leading_pre_ctrl_len(0),
+          leading_tag_param_seg_index(0),
+          leading_tag_end_seg_index(0) {}
+};
 
 std::string FlattenSegmentsToUtf8(const std::vector<OutputSegment> &segs) {
     std::string out;
@@ -648,10 +736,8 @@ bool RewriteDialogueStructured(TextHookTable &table,
                                const std::string &utf8_line,
                                bool preserve_native_lenticular,
                                std::vector<OutputSegment> &segs,
-                               bool &body_changed_out,
-                               bool &tag_only_changed_out) {
-    body_changed_out = false;
-    tag_only_changed_out = false;
+                               RewriteMeta &meta) {
+    meta = RewriteMeta();
     segs.clear();
 
     if (!table.HasTextMappings() || utf8_line.empty()) return false;
@@ -681,7 +767,7 @@ bool RewriteDialogueStructured(TextHookTable &table,
         } else {
             AppendTranslatedForSource(segs, utf8_line, full_translated);
         }
-        body_changed_out = true;
+        meta.body_changed = true;
         return true;
     }
 
@@ -736,7 +822,7 @@ bool RewriteDialogueStructured(TextHookTable &table,
             AppendTranslatedForSource(segs, body, body_translated);
         }
         AppendControlRun(segs, trailing);
-        body_changed_out = true;
+        meta.body_changed = true;
         return true;
     }
 
@@ -761,12 +847,19 @@ bool RewriteDialogueStructured(TextHookTable &table,
     if (SplitLeadingBracketTag(after_pre_ctrl, is_lenticular, open_tok,
                                tag_inner, close_tok, rest)) {
         std::string new_inner = tag_inner;
-        bool tag_changed = RewriteSpeakerTagInner(table, tag_inner, new_inner);
+        std::size_t param_offset = std::string::npos;
+        bool tag_changed =
+            RewriteSpeakerTagInner(table, tag_inner, new_inner, param_offset);
 
         std::vector<OutputSegment> rest_segs;
         bool rest_changed = RewriteDialogueChunk(table, rest, rest_segs);
 
         if (tag_changed || rest_changed) {
+            meta.has_leading_tag = true;
+            meta.leading_tag_changed = tag_changed;
+            meta.leading_tag_is_lenticular = is_lenticular;
+            meta.leading_pre_ctrl_len = pre_ctrl.size();
+
             AppendControlRun(segs, pre_ctrl);
             if (is_lenticular && preserve_native_lenticular) {
                 segs.push_back(OutputSegment(
@@ -777,14 +870,30 @@ bool RewriteDialogueStructured(TextHookTable &table,
                 AppendSegment(segs, OutputSegment::SEG_TEXT, open_tok);
             }
 
-            // Preserve "/params" as control if speaker tag had params and only
-            // speaker name translated.
-            const std::size_t slash =
-                (!is_lenticular) ? new_inner.find('/') : std::string::npos;
-            if (!is_lenticular && slash != std::string::npos) {
-                AppendSegment(segs, OutputSegment::SEG_TEXT,
-                              new_inner.substr(0, slash));
-                AppendControlRun(segs, new_inner.substr(slash));
+            if (!tag_changed) {
+                // Keep unchanged tag unframed in fallback paths; legacy
+                // RewriteScriptDialogueLine emits the raw original tag bytes.
+                AppendControlRun(segs, tag_inner);
+            } else if (!is_lenticular) {
+                // Preserve "/params" or "|params" outside \x0E...\x0F spans.
+                std::size_t split_pos = param_offset;
+                if (split_pos == std::string::npos) {
+                    const std::size_t delim = new_inner.find_first_of("/|");
+                    if (delim != std::string::npos &&
+                        IsAllAscii(new_inner.substr(delim))) {
+                        split_pos = delim;
+                    }
+                }
+                if (split_pos != std::string::npos) {
+                    AppendSegment(segs, OutputSegment::SEG_TEXT,
+                                  new_inner.substr(0, split_pos));
+                    meta.translated_tag_has_params =
+                        (param_offset != std::string::npos);
+                    meta.leading_tag_param_seg_index = segs.size();
+                    AppendControlRun(segs, new_inner.substr(split_pos));
+                } else {
+                    AppendSegment(segs, OutputSegment::SEG_TEXT, new_inner);
+                }
             } else {
                 AppendSegment(segs, OutputSegment::SEG_TEXT, new_inner);
             }
@@ -798,16 +907,18 @@ bool RewriteDialogueStructured(TextHookTable &table,
                 AppendSegment(segs, OutputSegment::SEG_TEXT, close_tok);
             }
 
+            meta.leading_tag_end_seg_index = segs.size();
+
             if (rest_changed) {
                 for (std::size_t i = 0; i < rest_segs.size(); ++i) {
                     AppendSegment(segs, rest_segs[i].kind, rest_segs[i].text);
                 }
-                body_changed_out = true;
+                meta.body_changed = true;
             } else {
                 if (!rest.empty()) {
                     AppendSegment(segs, OutputSegment::SEG_TEXT, rest);
                 }
-                tag_only_changed_out = true;
+                meta.tag_only_changed = true;
             }
             AppendControlRun(segs, trailing);
             return true;
@@ -823,7 +934,7 @@ bool RewriteDialogueStructured(TextHookTable &table,
             AppendSegment(segs, chunk_segs[i].kind, chunk_segs[i].text);
         }
         AppendControlRun(segs, trailing);
-        body_changed_out = true;
+        meta.body_changed = true;
         return true;
     }
 
@@ -1058,10 +1169,8 @@ bool TextHookTable::IsTranslatedOutput(const std::string &utf8) const {
 bool TextHookTable::RewriteDialogueLine(const std::string &utf8_line,
                                         std::string &out) {
     std::vector<OutputSegment> segs;
-    bool body_changed = false;
-    bool tag_only = false;
-    if (!RewriteDialogueStructured(*this, utf8_line, false, segs, body_changed,
-                                   tag_only)) {
+    RewriteMeta meta;
+    if (!RewriteDialogueStructured(*this, utf8_line, false, segs, meta)) {
         return false;
     }
     out = FlattenSegmentsToUtf8(segs);
@@ -1095,10 +1204,9 @@ bool TextHookTable::RewriteScriptDialogueLine(const char *raw_script_line,
         !force_utf8 && (zenkakko_flag || raw_has_native_lenticular);
 
     std::vector<OutputSegment> segs;
-    bool body_changed = false;
-    bool tag_only_changed = false;
+    RewriteMeta meta;
     if (!RewriteDialogueStructured(*this, utf8_line, preserve_native_lenticular,
-                                   segs, body_changed, tag_only_changed)) {
+                                   segs, meta)) {
         return false;
     }
 
@@ -1106,60 +1214,56 @@ bool TextHookTable::RewriteScriptDialogueLine(const char *raw_script_line,
     if (flat_utf8 == utf8_line) return false;
     RecordTranslatedOutput(flat_utf8);
 
-    // If only the leading [tag] / 【tag】 translated in legacy SJIS/GBK mode,
-    // keep the raw untranslated tail bytes untouched to preserve any
-    // untranslated ruby or text-button syntax verbatim.
-    if (!force_utf8 && tag_only_changed &&
-        (raw_script_line[0] == '[' || raw_has_native_lenticular)) {
+    if (!force_utf8 && meta.has_leading_tag) {
         std::size_t raw_close_end = 0;
-        if (raw_script_line[0] == '[') {
-            std::size_t i = 1u;
-            while (i < raw_len) {
-                if (raw_script_line[i] == ']') {
-                    raw_close_end = i + 1u;
-                    break;
-                }
-                unsigned char b = static_cast<unsigned char>(raw_script_line[i]);
-                if (b > 0x80u && b != 0xFFu &&
-                    !coding->isHalfwidthKatakana(b) && i + 1u < raw_len) {
-                    i += 2u;
-                } else {
-                    ++i;
-                }
+        std::size_t raw_param_delim = std::string::npos;
+        if (FindRawLeadingTagSpan(raw_script_line, raw_len,
+                                  meta.leading_pre_ctrl_len, coding,
+                                  meta.leading_tag_is_lenticular,
+                                  raw_close_end, raw_param_delim) &&
+            raw_close_end > 0) {
+            if (!meta.leading_tag_changed) {
+                // Unchanged leading speaker tag: emit original raw bytes
+                // without \x0E...\x0F framing so *pretext split/comparisons
+                // receive exact native bytes, and frame only the rewritten tail.
+                std::vector<OutputSegment> tail_segs(
+                    segs.begin() + meta.leading_tag_end_seg_index, segs.end());
+                out.assign(raw_script_line, raw_close_end);
+                out.append(FrameSegmentsForScript(tail_segs, coding));
+                return true;
             }
-        } else {
-            std::size_t i = 2u;
-            while (i + 1u < raw_len) {
-                if (raw_script_line[i] == Coding2UTF16::bracket[2] &&
-                    raw_script_line[i + 1u] == Coding2UTF16::bracket[3]) {
-                    raw_close_end = i + 2u;
-                    break;
-                }
-                unsigned char b = static_cast<unsigned char>(raw_script_line[i]);
-                if (b > 0x80u && b != 0xFFu &&
-                    !coding->isHalfwidthKatakana(b) && i + 1u < raw_len) {
-                    i += 2u;
-                } else {
-                    ++i;
-                }
-            }
-        }
 
-        if (raw_close_end > 0) {
-            // Find the end of the tag in `segs`.
-            std::vector<OutputSegment> tag_segs;
-            for (std::size_t i = 0; i < segs.size(); ++i) {
-                tag_segs.push_back(segs[i]);
-                if (segs[i].kind == OutputSegment::SEG_NATIVE_BRACKET_CLOSE ||
-                    (segs[i].kind == OutputSegment::SEG_CONTROL &&
-                     segs[i].text == "]")) {
-                    break;
+            if (meta.tag_only_changed ||
+                (meta.translated_tag_has_params &&
+                 raw_param_delim != std::string::npos &&
+                 raw_param_delim < raw_close_end)) {
+                if (meta.translated_tag_has_params &&
+                    raw_param_delim != std::string::npos &&
+                    raw_param_delim < raw_close_end) {
+                    std::vector<OutputSegment> head_segs(
+                        segs.begin(),
+                        segs.begin() + meta.leading_tag_param_seg_index);
+                    out = FrameSegmentsForScript(head_segs, coding);
+                    out.append(raw_script_line + raw_param_delim,
+                               raw_close_end - raw_param_delim);
+                } else {
+                    std::vector<OutputSegment> tag_segs(
+                        segs.begin(),
+                        segs.begin() + meta.leading_tag_end_seg_index);
+                    out = FrameSegmentsForScript(tag_segs, coding);
                 }
+
+                if (meta.tag_only_changed) {
+                    out.append(raw_script_line + raw_close_end,
+                               raw_len - raw_close_end);
+                } else {
+                    std::vector<OutputSegment> tail_segs(
+                        segs.begin() + meta.leading_tag_end_seg_index,
+                        segs.end());
+                    out.append(FrameSegmentsForScript(tail_segs, coding));
+                }
+                return true;
             }
-            out = FrameSegmentsForScript(tag_segs, coding);
-            out.append(raw_script_line + raw_close_end,
-                       raw_len - raw_close_end);
-            return true;
         }
     }
 

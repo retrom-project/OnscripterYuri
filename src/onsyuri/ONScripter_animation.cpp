@@ -182,7 +182,7 @@ void ONScripter::setupAnimationInfo( AnimationInfo *anim, FontInfo *info )
             f_info.top_xy[0] = anim->orig_pos.x;
             f_info.top_xy[1] = anim->orig_pos.y;
             if (anim->is_single_line)
-                f_info.setLineArea( strlen(render_str)/2+1 );
+                f_info.setLineArea( strlen(render_str)+1 );
             f_info.clear();
             
             f_info.font_size_xy[0] = anim->font_size_xy[0];
@@ -205,6 +205,9 @@ void ONScripter::setupAnimationInfo( AnimationInfo *anim, FontInfo *info )
             int xy_bak[2];
             xy_bak[0] = f_info.xy[0];
             xy_bak[1] = f_info.xy[1];
+            int offset_bak[2];
+            offset_bak[0] = f_info.line_offset_xy[0];
+            offset_bak[1] = f_info.line_offset_xy[1];
             
             int xy[2] = {0, 0};
             f_info.setXY(f_info.num_xy[0]-1, f_info.num_xy[1]-1);
@@ -212,11 +215,15 @@ void ONScripter::setupAnimationInfo( AnimationInfo *anim, FontInfo *info )
 
             f_info.xy[0] = xy_bak[0];
             f_info.xy[1] = xy_bak[1];
+            f_info.line_offset_xy[0] = offset_bak[0];
+            f_info.line_offset_xy[1] = offset_bak[1];
         }
         
         if (info != NULL){
             info->xy[0] = f_info.xy[0];
             info->xy[1] = f_info.xy[1];
+            info->line_offset_xy[0] = f_info.line_offset_xy[0];
+            info->line_offset_xy[1] = f_info.line_offset_xy[1];
         }
         
         anim->orig_pos.w = pos.w;

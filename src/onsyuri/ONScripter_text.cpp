@@ -72,26 +72,36 @@ void ONScripter::shiftHalfPixelY(SDL_Surface *surface)
     SDL_UnlockSurface( surface );
 }
 
-void ONScripter::drawGlyph( SDL_Surface *dst_surface, FontInfo *info, SDL_Color &color, char* text, int xy[2], AnimationInfo *cache_info, SDL_Rect *clip, SDL_Rect &dst_rect, bool utf8_mode )
+static unsigned short decodeGlyphUnicode(const char *text, bool use_utf8, bool &is_single_byte)
 {
-    const bool use_utf8 = utf8_mode || coding2utf16->force_utf8;
-    unsigned short unicode;
+    if (!text || text[0] == '\0') {
+        is_single_byte = true;
+        return 0;
+    }
     if (use_utf8) {
+        int n = UTF8_N_BYTE(text[0]);
+        if (n <= 0 || n > 4) n = 1;
+        is_single_byte = (n == 1);
         const char *p = text;
-        unicode = coding2utf16->convUTF8ToUTF16(&p);
+        return coding2utf16->convUTF8ToUTF16(&p);
     }
-    else if (IS_TWO_BYTE(text[0])){
+    if (IS_TWO_BYTE(text[0])) {
+        is_single_byte = false;
         unsigned index = ((unsigned char*)text)[0];
-        index = index << 8 | ((unsigned char*)text)[1];
-        unicode = coding2utf16->conv2UTF16( index );
+        index = (index << 8) | ((unsigned char*)text)[1];
+        return coding2utf16->conv2UTF16(index);
     }
-    else{
-        if ((text[0] & 0xe0) == 0xa0 || (text[0] & 0xe0) == 0xc0) unicode = ((unsigned char*)text)[0] - 0xa0 + 0xff60;
-        else unicode = (unsigned char)text[0];
-    }
+    is_single_byte = true;
+    if ((text[0] & 0xe0) == 0xa0 || (text[0] & 0xe0) == 0xc0)
+        return ((unsigned char*)text)[0] - 0xa0 + 0xff60;
+    return (unsigned char)text[0];
+}
 
-    TTF_Font *render_font = (TTF_Font *)info->ttf_font[0];
-    TTF_Font *outline_font = (TTF_Font *)info->ttf_font[1];
+static void selectGlyphFonts(FontInfo *info, unsigned short unicode,
+                             TTF_Font *&render_font, TTF_Font *&outline_font)
+{
+    render_font = (TTF_Font *)info->ttf_font[0];
+    outline_font = (TTF_Font *)info->ttf_font[1];
     if (render_font && unicode != 0 && !TTF_GlyphIsProvided(render_font, unicode)) {
         if (info->ensureFallbackFont() &&
             info->ttf_fallback[0] &&
@@ -100,21 +110,94 @@ void ONScripter::drawGlyph( SDL_Surface *dst_surface, FontInfo *info, SDL_Color 
             outline_font = (TTF_Font *)info->ttf_fallback[1];
         }
     }
+}
 
-    int minx, maxx, miny, maxy, advanced;
+void ONScripter::measureCharAdvance( const char *text, FontInfo *info, bool use_utf8, int &hankaku_step, int &target_step_px )
+{
+    bool is_single_byte = false;
+    const unsigned short unicode = decodeGlyphUnicode( text, use_utf8, is_single_byte );
+
+    TTF_Font *render_font = NULL;
+    TTF_Font *outline_font = NULL;
+    selectGlyphFonts( info, unicode, render_font, outline_font );
+    (void)outline_font;
+
+    int minx = 0, maxx = 0, miny = 0, maxy = 0, advanced = 0;
+    if (render_font &&
+        TTF_GlyphMetrics(render_font, unicode, &minx, &maxx, &miny, &maxy, &advanced) != 0) {
+        minx = maxx = miny = maxy = advanced = 0;
+    }
+
+    const int glyph_w_scaled = FontInfo::calcScaledGlyphWidth(minx, maxx, advanced);
+    const int logical_glyph_w =
+        FontInfo::scaleGlyphWidthToLogical(glyph_w_scaled, screen_ratio1, screen_ratio2);
+    info->computeCharAdvance(unicode, is_single_byte, logical_glyph_w, hankaku_step, target_step_px);
+}
+
+void ONScripter::drawGlyph( SDL_Surface *dst_surface, FontInfo *info, SDL_Color &color, char* text, int xy[2], AnimationInfo *cache_info, SDL_Rect *clip, SDL_Rect &dst_rect, bool utf8_mode )
+{
+    const bool use_utf8 = utf8_mode || coding2utf16->force_utf8;
+    bool is_single_byte = false;
+    const unsigned short unicode = decodeGlyphUnicode( text, use_utf8, is_single_byte );
+    (void)is_single_byte;
+
+    TTF_Font *render_font = NULL;
+    TTF_Font *outline_font = NULL;
+    selectGlyphFonts( info, unicode, render_font, outline_font );
+
+    int minx = 0, maxx = 0, miny = 0, maxy = 0, advanced = 0;
 #if 0
     if (TTF_GetFontStyle( render_font ) !=
         (info->is_bold?TTF_STYLE_BOLD:TTF_STYLE_NORMAL) )
         TTF_SetFontStyle( render_font, (info->is_bold?TTF_STYLE_BOLD:TTF_STYLE_NORMAL));
 #endif    
-    TTF_GlyphMetrics( render_font, unicode,
-                      &minx, &maxx, &miny, &maxy, &advanced );
+    if (render_font &&
+        TTF_GlyphMetrics( render_font, unicode,
+                          &minx, &maxx, &miny, &maxy, &advanced ) != 0) {
+        minx = maxx = miny = maxy = advanced = 0;
+    }
+    const int glyph_w_scaled = FontInfo::calcScaledGlyphWidth( minx, maxx, advanced );
+    const int font_h_scaled = render_font ? TTF_FontHeight(render_font) : 0;
     //utils::printInfo("min %d %d %d %d %d %d\n", minx, maxx, miny, maxy, advanced,TTF_FontAscent(render_font)  );
 
-    static SDL_Color fcol={0xff, 0xff, 0xff}, bcol={0, 0, 0};
+    bool rotate_flag = false;
+    if ( info->getTateyokoMode() == FontInfo::TATE_MODE &&
+         (use_utf8 ? !IS_TWO_BYTE(text[0]) : IS_ROTATION_REQUIRED(text)) ) rotate_flag = true;
+    
+    dst_rect.x = xy[0];
+    dst_rect.y = xy[1];
+
+    dst_rect.y -= (font_h_scaled - info->font_size_xy[1]*screen_ratio1/screen_ratio2)/2;
+
+    if ( rotate_flag ) dst_rect.x += miny - minx;
+        
+    if ( !use_utf8 && info->getTateyokoMode() == FontInfo::TATE_MODE && IS_TRANSLATION_REQUIRED(text) ){
+        dst_rect.x += info->font_size_xy[0]/2;
+        dst_rect.y -= info->font_size_xy[0]/2;
+    }
+
+    if ( !dst_surface && !cache_info ) {
+        if ( rotate_flag ) {
+            dst_rect.w = font_h_scaled;
+            dst_rect.h = glyph_w_scaled;
+        }
+        else {
+            dst_rect.w = glyph_w_scaled;
+            dst_rect.h = font_h_scaled;
+        }
+        return;
+    }
+
+    if ( !render_font ) {
+        dst_rect.w = 0;
+        dst_rect.h = 0;
+        return;
+    }
+
+    static SDL_Color fcol={0xff, 0xff, 0xff, 0}, bcol={0, 0, 0, 0};
     SDL_Surface *tmp_surface = TTF_RenderGlyph_Shaded(render_font, unicode, fcol, bcol);
     
-    SDL_Color scolor = {0, 0, 0};
+    SDL_Color scolor = {0, 0, 0, 0};
     SDL_Surface *tmp_surface_s = tmp_surface;
     if (info->is_shadow && render_font_outline && outline_font){
         unsigned char max_color = color.r;
@@ -129,22 +212,6 @@ void ONScripter::drawGlyph( SDL_Surface *dst_surface, FontInfo *info, SDL_Color 
             if ((tmp_surface_s->w-tmp_surface->w) & 1) shiftHalfPixelX(tmp_surface_s);
             if ((tmp_surface_s->h-tmp_surface->h) & 1) shiftHalfPixelY(tmp_surface_s);
         }
-    }
-
-    bool rotate_flag = false;
-    if ( info->getTateyokoMode() == FontInfo::TATE_MODE &&
-         (use_utf8 ? !IS_TWO_BYTE(text[0]) : IS_ROTATION_REQUIRED(text)) ) rotate_flag = true;
-    
-    dst_rect.x = xy[0];
-    dst_rect.y = xy[1];
-
-    dst_rect.y -= (TTF_FontHeight(render_font) - info->font_size_xy[1]*screen_ratio1/screen_ratio2)/2;
-
-    if ( rotate_flag ) dst_rect.x += miny - minx;
-        
-    if ( !use_utf8 && info->getTateyokoMode() == FontInfo::TATE_MODE && IS_TRANSLATION_REQUIRED(text) ){
-        dst_rect.x += info->font_size_xy[0]/2;
-        dst_rect.y -= info->font_size_xy[0]/2;
     }
 
     if (info->is_shadow && tmp_surface_s){
@@ -213,20 +280,6 @@ void ONScripter::drawChar( char* text, FontInfo *info, bool flush_flag, bool loo
         info->openFont( font_file, screen_ratio1, screen_ratio2 );
 #endif
 
-    if ( info->isEndOfLine() ){
-        info->newLine();
-        for (int i=0 ; i<indent_offset ; i++){
-            if (lookback_flag){
-                current_page->add(0x81);
-                current_page->add(0x40);
-            }
-            info->advanceCharInHankaku(2);
-        }
-    }
-
-    info->old_xy[0] = info->x(false);
-    info->old_xy[1] = info->y(false);
-
     const bool use_utf8 = utf8_mode || coding2utf16->force_utf8;
     char text2[5] = {0, 0, 0, 0, 0};
     int utf8_len = 0;
@@ -247,11 +300,33 @@ void ONScripter::drawChar( char* text, FontInfo *info, bool flush_flag, bool loo
 
     // draw 2 char or 1 wide char
     for (int i=0 ; i<2 ; i++){
+        int hankaku_step = 2;
+        int target_step_px = info->pitch_xy[info->getTateyokoMode()];
+        measureCharAdvance( text2, info, use_utf8, hankaku_step, target_step_px );
+
+        bool wrapped = false;
+        if ( info->isEndOfLine() || info->willOverflowLine(target_step_px) ){
+            wrapped = true;
+            info->newLine();
+            for (int k=0 ; k<indent_offset ; k++){
+                if (lookback_flag){
+                    current_page->add(0x81);
+                    current_page->add(0x40);
+                }
+                info->advanceCharInHankaku(2);
+            }
+        }
+
+        if (i == 0 || wrapped) {
+            info->old_xy[0] = info->x(false);
+            info->old_xy[1] = info->y(false);
+        }
+
         int xy[2];
         xy[0] = info->x() * screen_ratio1 / screen_ratio2;
         xy[1] = info->y() * screen_ratio1 / screen_ratio2;
     
-        SDL_Color color = {info->color[0], info->color[1], info->color[2]};
+        SDL_Color color = {info->color[0], info->color[1], info->color[2], 0};
         SDL_Rect dst_rect;
         drawGlyph( surface, info, color, text2, xy, cache_info, clip, dst_rect, use_utf8 );
 
@@ -270,45 +345,48 @@ void ONScripter::drawChar( char* text, FontInfo *info, bool flush_flag, bool loo
             flushDirect( dst_rect, REFRESH_NONE_MODE );
         }
 
-        if (use_utf8) {
-            if (utf8_len > 1) {
-                info->advanceCharInHankaku(2);
-                break;
+        if (info->getTateyokoMode() == FontInfo::TATE_MODE) {
+            info->advanceCharInHankaku(hankaku_step);
+        } else {
+            info->advanceChar(hankaku_step, target_step_px);
+        }
+
+        if ( lookback_flag ){
+            if ( utf8_mode && !coding2utf16->force_utf8 ){
+                current_page->add( OnsTextHook::kUtf8ShiftOut );
+                for ( int k = 0; k < utf8_len; ++k )
+                    current_page->add( text2[k] );
+                current_page->add( OnsTextHook::kUtf8ShiftIn );
             }
-            info->advanceCharInHankaku(1);
-            if (utf8_mode) break;
+            else if ( coding2utf16->force_utf8 ){
+                int n = (i == 0) ? utf8_len : 1;
+                for ( int k = 0; k < n; ++k )
+                    current_page->add( text2[k] );
+            }
+            else {
+                if (IS_TWO_BYTE(text[0])){
+                    current_page->add( text[0] );
+                    if (text[1]) current_page->add( text[1] );
+                    if (text[2]) current_page->add( text[2] );
+                }
+                else {
+                    current_page->add( text2[0] );
+                    if (i == 1 && text[2]) current_page->add( text[2] );
+                }
+            }
+        }
+
+        if (use_utf8) {
+            if (utf8_len > 1 || utf8_mode) break;
             text2[0] = text[1];
             text2[1] = 0;
             if (text2[0] == 0) break;
         }
         else {
-            if (IS_TWO_BYTE(text[0])){
-                info->advanceCharInHankaku(2);
-                break;
-            }
-            info->advanceCharInHankaku(1);
+            if (IS_TWO_BYTE(text[0])) break;
             text2[0] = text[1];
+            text2[1] = 0;
             if (text2[0] == 0) break;
-        }
-    }
-
-    if ( lookback_flag ){
-        if ( utf8_mode && !coding2utf16->force_utf8 ){
-            current_page->add( OnsTextHook::kUtf8ShiftOut );
-            for ( int k = 0; k < utf8_len; ++k )
-                current_page->add( text2[k] );
-            current_page->add( OnsTextHook::kUtf8ShiftIn );
-        }
-        else if ( coding2utf16->force_utf8 ){
-            for ( int k = 0; k < utf8_len; ++k )
-                current_page->add( text2[k] );
-            if ( utf8_len == 1 && !utf8_mode && text[1] )
-                current_page->add( text[1] );
-        }
-        else {
-            current_page->add( text[0] );
-            if (text[1]) current_page->add( text[1] );
-            if (text[2]) current_page->add( text[2] );
         }
     }
 }
@@ -320,6 +398,9 @@ void ONScripter::drawString( const char *str, uchar3 color, FontInfo *info, bool
     int start_xy[2];
     start_xy[0] = info->xy[0];
     start_xy[1] = info->xy[1];
+    int start_offset_xy[2];
+    start_offset_xy[0] = info->line_offset_xy[0];
+    start_offset_xy[1] = info->line_offset_xy[1];
 
     /* ---------------------------------------- */
     /* Draw selected characters */
@@ -458,7 +539,7 @@ void ONScripter::drawString( const char *str, uchar3 color, FontInfo *info, bool
 
     /* ---------------------------------------- */
     /* Calculate the area of selection */
-    SDL_Rect clipped_rect = info->calcUpdatedArea(start_xy, screen_ratio1, screen_ratio2);
+    SDL_Rect clipped_rect = info->calcUpdatedArea(start_xy, screen_ratio1, screen_ratio2, start_offset_xy);
 
     SDL_Rect scaled_clipped_rect;
     scaled_clipped_rect.x = clipped_rect.x * screen_ratio1 / screen_ratio2;
@@ -479,7 +560,7 @@ void ONScripter::drawString( const char *str, uchar3 color, FontInfo *info, bool
     if ( rect ) *rect = clipped_rect;
 }
 
-void ONScripter::restoreTextBuffer(SDL_Surface *surface)
+void ONScripter::restoreTextBuffer(SDL_Surface *surface, bool sync_cursor)
 {
     text_info.fill( 0, 0, 0, 0 );
 
@@ -584,6 +665,19 @@ void ONScripter::restoreTextBuffer(SDL_Surface *surface)
                 }
             }
             drawChar( out_text, &f_info, false, false, surface, &text_info );
+        }
+    }
+
+    if (sync_cursor) {
+        if (f_info.xy[0] == sentence_font.xy[0] &&
+            f_info.xy[1] == sentence_font.xy[1]) {
+            sentence_font.line_offset_xy[0] = f_info.line_offset_xy[0];
+            sentence_font.line_offset_xy[1] = f_info.line_offset_xy[1];
+            sentence_font.old_xy[0] = f_info.old_xy[0];
+            sentence_font.old_xy[1] = f_info.old_xy[1];
+        } else {
+            sentence_font.line_offset_xy[0] = 0;
+            sentence_font.line_offset_xy[1] = 0;
         }
     }
 }

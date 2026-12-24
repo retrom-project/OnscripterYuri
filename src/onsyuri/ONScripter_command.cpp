@@ -804,6 +804,9 @@ int ONScripter::selectCommand()
     int xy[2];
     xy[0] = sentence_font.xy[0];
     xy[1] = sentence_font.xy[1];
+    int line_offset_xy[2];
+    line_offset_xy[0] = sentence_font.line_offset_xy[0];
+    line_offset_xy[1] = sentence_font.line_offset_xy[1];
 
     if ( selectvoice_file_name[SELECTVOICE_OPEN] )
         playSound(selectvoice_file_name[SELECTVOICE_OPEN],
@@ -899,6 +902,8 @@ int ONScripter::selectCommand()
     automode_flag = false;
     sentence_font.xy[0] = xy[0];
     sentence_font.xy[1] = xy[1];
+    sentence_font.line_offset_xy[0] = line_offset_xy[0];
+    sentence_font.line_offset_xy[1] = line_offset_xy[1];
 
     flush( refreshMode() );
         
@@ -1929,7 +1934,7 @@ int ONScripter::loadGame(int no, bool host_checkpoint)
         if (host_checkpoint) {
             text_on_flag = true;
             host_text_resume = host_saved_wait_kind == 1;
-            restoreTextBuffer(accumulation_surface);
+            restoreTextBuffer(accumulation_surface, true);
             dirty_rect.fill(screen_width, screen_height);
             flush(refreshMode());
         }
@@ -3309,7 +3314,7 @@ int ONScripter::cselbtnCommand()
     if ( link == NULL || link->text == NULL || *link->text == '\0' )
         return RET_CONTINUE;
 
-    csel_info.setLineArea( strlen(link->text)/2+1 );
+    csel_info.setLineArea( strlen(link->text)+1 );
     csel_info.clear();
     ButtonLink *button = getSelectableSentence( link->text, &csel_info );
     root_button_link.insert( button );

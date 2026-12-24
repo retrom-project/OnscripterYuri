@@ -287,8 +287,14 @@ int FontInfo::y(bool use_ruby_offset)
 
 void FontInfo::setXY( int x, int y )
 {
-    if ( x != -1 ) xy[0] = x*2;
-    if ( y != -1 ) xy[1] = y*2;
+    if ( x != -1 ){
+        xy[0] = x*2;
+        line_offset_xy[0] = 0;
+    }
+    if ( y != -1 ){
+        xy[1] = y*2;
+        line_offset_xy[1] = 0;
+    }
 }
 
 void FontInfo::clear()
@@ -321,9 +327,24 @@ void FontInfo::setLineArea(int num)
 
 bool FontInfo::isEndOfLine(int margin)
 {
-    if (xy[tateyoko_mode] + margin >= num_xy[tateyoko_mode]*2) return true;
+    const int axis = tateyoko_mode;
+    if (pitch_xy[axis] <= 0) {
+        return xy[axis] + margin >= num_xy[axis]*2;
+    }
+    const int limit = num_xy[axis] * pitch_xy[axis];
+    const int pos = (xy[axis] + margin) * pitch_xy[axis] / 2 + line_offset_xy[axis];
+    return pos >= limit;
+}
 
-    return false;
+bool FontInfo::willOverflowLine(int advance_px)
+{
+    const int axis = tateyoko_mode;
+    if (pitch_xy[axis] <= 0 || num_xy[axis] <= 0) return false;
+    const int limit = num_xy[axis] * pitch_xy[axis];
+    const int cur_px = xy[axis] * pitch_xy[axis] / 2 + line_offset_xy[axis];
+    if (cur_px >= limit) return true;
+    if (xy[axis] == 0 && line_offset_xy[axis] <= 0) return false;
+    return (advance_px > 0) && (cur_px + advance_px > limit);
 }
 
 bool FontInfo::isLineEmpty()
@@ -338,39 +359,127 @@ void FontInfo::advanceCharInHankaku(int offset)
     xy[tateyoko_mode] += offset;
 }
 
+void FontInfo::advanceChar(int hankaku_step, int target_step_px)
+{
+    const int axis = tateyoko_mode;
+    const int prev_grid = xy[axis] * pitch_xy[axis] / 2;
+    xy[axis] += hankaku_step;
+    const int next_grid = xy[axis] * pitch_xy[axis] / 2;
+    const int grid_step = next_grid - prev_grid;
+    line_offset_xy[axis] += (target_step_px - grid_step);
+}
+
+int FontInfo::calcScaledGlyphWidth(int minx, int maxx, int advanced)
+{
+    const int minx_neg = (minx < 0) ? minx : 0;
+    const int bbox_w = maxx - minx_neg;
+    const int glyph_w = (advanced > bbox_w) ? advanced : bbox_w;
+    return (glyph_w > 0) ? glyph_w : 0;
+}
+
+int FontInfo::scaleGlyphWidthToLogical(int glyph_w_scaled, int ratio1, int ratio2)
+{
+    if (glyph_w_scaled <= 0 || ratio1 <= 0 || ratio2 <= 0) return 0;
+    return (glyph_w_scaled * ratio2 + ratio1 - 1) / ratio1;
+}
+
+void FontInfo::computeCharAdvance(unsigned short unicode,
+                                  bool is_single_byte,
+                                  int logical_glyph_w,
+                                  int &hankaku_step,
+                                  int &target_step_px) const
+{
+    const int axis = tateyoko_mode;
+    if (axis == TATE_MODE) {
+        // Preserve existing vertical layout advancement in TATE_MODE.
+        hankaku_step = is_single_byte ? 1 : 2;
+        const int prev_grid = xy[axis] * pitch_xy[axis] / 2;
+        const int next_grid = (xy[axis] + hankaku_step) * pitch_xy[axis] / 2;
+        target_step_px = next_grid - prev_grid;
+        return;
+    }
+
+    int em_size = font_size_xy[0];
+    if (font_size_xy[1] > 0 && (em_size <= 0 || font_size_xy[1] < em_size)) {
+        em_size = font_size_xy[1];
+    }
+
+    const bool is_ascii = is_single_byte || (unicode >= 0x0020 && unicode <= 0x007E);
+    const bool is_halfwidth_kana = (unicode >= 0xFF61 && unicode <= 0xFF9F);
+    const bool is_narrow_script =
+        (unicode < 0x1100) && (logical_glyph_w > 0) && (logical_glyph_w < em_size);
+
+    if (is_ascii || is_halfwidth_kana || is_narrow_script) {
+        hankaku_step = 1;
+        if (logical_glyph_w > 0) {
+            const int char_spacing = pitch_xy[0] - font_size_xy[0];
+            const int half_spacing = (char_spacing > 0) ? ((char_spacing + 1) / 2) : 0;
+            target_step_px = logical_glyph_w + half_spacing;
+            if (target_step_px < 1) target_step_px = 1;
+        } else {
+            const int fallback = pitch_xy[0] / 2;
+            target_step_px = (fallback > 0) ? fallback : 1;
+        }
+        return;
+    }
+
+    // Full-width classification: CJK ideographs, Kana, Hangul, CJK/fullwidth
+    // punctuation (U+3000.., U+FF01..U+FF60, U+FFE0..U+FFE6), and full-em symbols.
+    hankaku_step = 2;
+    if (pitch_xy[0] >= font_size_xy[0] && logical_glyph_w > pitch_xy[0]) {
+        target_step_px = logical_glyph_w;
+    } else {
+        target_step_px = pitch_xy[0];
+    }
+}
+
 void FontInfo::addLineOffset(int offset)
 {
     line_offset_xy[tateyoko_mode] += offset;
 }
 
-SDL_Rect FontInfo::calcUpdatedArea(int start_xy[2], int ratio1, int ratio2)
+SDL_Rect FontInfo::calcUpdatedArea(int start_xy[2], int ratio1, int ratio2, const int start_offset_xy[2])
 {
+    (void)ratio1;
+    (void)ratio2;
+    const int start_ox = start_offset_xy ? start_offset_xy[0] : 0;
+    const int start_oy = start_offset_xy ? start_offset_xy[1] : 0;
     SDL_Rect rect;
     
     if (tateyoko_mode == YOKO_MODE){
         if (start_xy[1] == xy[1]){
-            rect.x = top_xy[0] + pitch_xy[0]*start_xy[0]/2;
-            rect.w = pitch_xy[0]*(xy[0]-start_xy[0])/2+1;
+            const int start_x = top_xy[0] + pitch_xy[0]*start_xy[0]/2 + start_ox;
+            const int end_x = top_xy[0] + pitch_xy[0]*xy[0]/2 + line_offset_xy[0];
+            rect.x = start_x;
+            rect.w = end_x - start_x + 1;
+            if (rect.w < 0) rect.w = 0;
         }
         else{
             rect.x = top_xy[0];
-            rect.w = pitch_xy[0]*num_xy[0];
+            const int end_w = pitch_xy[0]*xy[0]/2 + line_offset_xy[0] + 1;
+            const int line_w = pitch_xy[0]*num_xy[0];
+            rect.w = (end_w > line_w) ? end_w : line_w;
         }
-        rect.y = top_xy[1] + start_xy[1]*pitch_xy[1]/2;
-        rect.h = font_size_xy[1] + pitch_xy[1]*(xy[1]-start_xy[1])/2;
+        rect.y = top_xy[1] + start_xy[1]*pitch_xy[1]/2 + start_oy;
+        rect.h = font_size_xy[1] + pitch_xy[1]*(xy[1]-start_xy[1])/2 + (line_offset_xy[1] - start_oy);
         if (rubyon_flag) rect.h += pitch_xy[1] - font_size_xy[1];
     }
     else{
-        rect.x = top_xy[0] + pitch_xy[0]*xy[0]/2;
-        rect.w = font_size_xy[0] + pitch_xy[0]*(start_xy[0]-xy[0])/2;
+        rect.x = top_xy[0] + pitch_xy[0]*xy[0]/2 + line_offset_xy[0];
+        rect.w = font_size_xy[0] + pitch_xy[0]*(start_xy[0]-xy[0])/2 + (start_ox - line_offset_xy[0]);
         if (rubyon_flag) rect.w += font_size_xy[0]-pitch_xy[0];
         if (start_xy[0] == xy[0]){
-            rect.y = top_xy[1] + pitch_xy[1]*start_xy[1]/2;
-            rect.h = pitch_xy[1]*(xy[1]-start_xy[1])/2+1;
+            const int start_y = top_xy[1] + pitch_xy[1]*start_xy[1]/2 + start_oy;
+            const int end_y = top_xy[1] + pitch_xy[1]*xy[1]/2 + line_offset_xy[1];
+            rect.y = start_y;
+            rect.h = end_y - start_y + 1;
+            if (rect.h < 0) rect.h = 0;
         }
         else{
             rect.y = top_xy[1];
-            rect.h = pitch_xy[1]*num_xy[1];
+            const int end_h = pitch_xy[1]*xy[1]/2 + line_offset_xy[1] + 1;
+            const int line_h = pitch_xy[1]*num_xy[1];
+            rect.h = (end_h > line_h) ? end_h : line_h;
         }
         num_xy[0] = (xy[0]-start_xy[0])/2+1;
     }
@@ -388,10 +497,25 @@ void FontInfo::addShadeArea(SDL_Rect &rect, int dx, int dy, int dw, int dh)
 
 int FontInfo::initRuby(FontInfo &body_info, int body_count, int ruby_count)
 {
-    if ((tateyoko_mode == YOKO_MODE &&
-         body_count + body_info.xy[0]/2 >= body_info.num_xy[0]-1) ||
-        (tateyoko_mode == TATE_MODE &&
-         body_count + body_info.xy[1]/2 > body_info.num_xy[1]))
+    bool need_newline = false;
+    if (tateyoko_mode == YOKO_MODE) {
+        if (body_info.pitch_xy[0] > 0) {
+            const int cur_px = body_info.xy[0] * body_info.pitch_xy[0] / 2 + body_info.line_offset_xy[0];
+            need_newline = (cur_px + body_count * body_info.pitch_xy[0] >=
+                            (body_info.num_xy[0] - 1) * body_info.pitch_xy[0]);
+        } else {
+            need_newline = (body_count + body_info.xy[0] / 2 >= body_info.num_xy[0] - 1);
+        }
+    } else {
+        if (body_info.pitch_xy[1] > 0) {
+            const int cur_px = body_info.xy[1] * body_info.pitch_xy[1] / 2 + body_info.line_offset_xy[1];
+            need_newline = (cur_px + body_count * body_info.pitch_xy[1] >
+                            body_info.num_xy[1] * body_info.pitch_xy[1]);
+        } else {
+            need_newline = (body_count + body_info.xy[1] / 2 > body_info.num_xy[1]);
+        }
+    }
+    if (need_newline)
         body_info.newLine();
 
     top_xy[0] = body_info.x();
