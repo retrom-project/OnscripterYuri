@@ -689,8 +689,7 @@ int ScriptParser::midCommand()
 
 int ScriptParser::menusetwindowCommand()
 {
-    menu_font.ttf_font[0]     = NULL;
-    menu_font.ttf_font[1]     = NULL;
+    menu_font.invalidateFont();
     menu_font.font_size_xy[0] = script_h.readInt();
     menu_font.font_size_xy[1] = script_h.readInt();
     menu_font.pitch_xy[0]     = script_h.readInt() + menu_font.font_size_xy[0];

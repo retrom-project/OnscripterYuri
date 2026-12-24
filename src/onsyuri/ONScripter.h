@@ -30,6 +30,7 @@
 #include "DirtyRect.h"
 #include "ButtonLink.h"
 #include "ONSCompatibility.h"
+#include "ons_text_hook.h"
 
 #if defined(ANDROID)
 #include "SDL.h"
@@ -95,6 +96,9 @@ public:
     void enableCDAudio();
     void setCDNumber(int cdrom_drive_number);
     void setFontFile(const char *filename);
+    void setCjkFontFile(const char *filename);
+    void initTextHookFromHost();
+    bool loadTextHookBytes(const uint8_t *data, size_t size);
     void setRegistryFile(const char *filename);
     void setDLLFile(const char *filename);
     void setArchivePath(const char *path);
@@ -872,24 +876,30 @@ private:
 
     int force_window_width, force_window_height;
     float sharpness = NAN;
+    OnsTextHook::TextHookTable text_hook;
+    bool text_in_utf8_span;
+
+    void rewriteTextBufferForHook();
+    bool translatePlainTextForScript(const char *src, std::string &out, bool allow_backslash_newline = false);
+    void syncTextUtf8Span();
 
     void setwindowCore();
     
     void shiftHalfPixelX(SDL_Surface *surface);
     void shiftHalfPixelY(SDL_Surface *surface);
-    void drawGlyph( SDL_Surface *dst_surface, FontInfo *info, SDL_Color &color, char *text, int xy[2], AnimationInfo *cache_info, SDL_Rect *clip, SDL_Rect &dst_rect );
-    void drawChar( char* text, FontInfo *info, bool flush_flag, bool lookback_flag, SDL_Surface *surface, AnimationInfo *cache_info, SDL_Rect *clip=NULL );
+    void drawGlyph( SDL_Surface *dst_surface, FontInfo *info, SDL_Color &color, char *text, int xy[2], AnimationInfo *cache_info, SDL_Rect *clip, SDL_Rect &dst_rect, bool utf8_mode = false );
+    void drawChar( char* text, FontInfo *info, bool flush_flag, bool lookback_flag, SDL_Surface *surface, AnimationInfo *cache_info, SDL_Rect *clip=NULL, bool utf8_mode = false );
     void drawString( const char *str, uchar3 color, FontInfo *info, bool flush_flag, SDL_Surface *surface, SDL_Rect *rect = NULL, AnimationInfo *cache_info=NULL, bool pack_hankaku=true );
     void restoreTextBuffer(SDL_Surface *surface = NULL);
     void enterTextDisplayMode(bool text_flag = true);
     void leaveTextDisplayMode(bool force_leave_flag = false);
     bool doClickEnd();
-    bool clickWait( char *out_text );
-    bool clickNewPage( char *out_text );
+    bool clickWait( char *out_text, bool utf8_mode = false, int advance_bytes = 0 );
+    bool clickNewPage( char *out_text, bool utf8_mode = false, int advance_bytes = 0 );
     void startRuby(const char *buf, FontInfo &info);
     void endRuby(bool flush_flag, bool lookback_flag, SDL_Surface *surface, AnimationInfo *cache_info);
     int  textCommand();
-    bool checkLineBreak(const char *buf, FontInfo *fi);
+    bool checkLineBreak(const char *buf, FontInfo *fi, bool utf8_mode = false, const char *end = NULL);
     void processEOT();
     bool processText();
 };

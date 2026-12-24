@@ -44,8 +44,14 @@ public:
     static char *cache_font_file;
     static void *font_cache;
     static int font_cache_size;
+    static std::string cjk_font_path;
+    static bool cjk_font_priority;
     void *ttf_font[2]; // 0...normal rendering, 1...outline rendering
+    void *ttf_fallback[2]; // secondary fallback font (0...normal, 1...outline)
     std::string font_path;
+    std::string fallback_font_path;
+    int fallback_font_size;
+    bool fallback_attempted;
     uchar3 color;
     uchar3 on_color, off_color, nofile_color;
     int font_size_xy[2];
@@ -67,6 +73,8 @@ public:
 
     FontInfo();
     void reset();
+    void invalidateFont();
+    bool ensureFallbackFont();
     void *openFont( char *font_file, int ratio1, int ratio2 );
     void setTateyokoMode( int tateyoko_mode );
     int getTateyokoMode();

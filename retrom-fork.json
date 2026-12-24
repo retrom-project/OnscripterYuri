@@ -17,6 +17,8 @@
   "releaseAssets": [
     "onsyuri.js",
     "onsyuri.wasm",
+    "cjk-font.otf",
+    "FONT-OFL.txt",
     "COPYING",
     "rpg-runtime-release.json"
   ]

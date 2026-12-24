@@ -131,6 +131,7 @@ void ScriptHandler::reset()
         delete[] clickstr_list;
         clickstr_list = NULL;
     }
+    clickstr_utf16.clear();
 
     is_internal_script = true;
     ScriptContext *sc = root_script_context.next;
@@ -671,6 +672,61 @@ void ScriptHandler::setClickstr(const char *list)
     clickstr_list = new char[strlen(list)+2];
     memcpy( clickstr_list, list, strlen(list)+1 );
     clickstr_list[strlen(list)+1] = '\0';
+
+    clickstr_utf16.clear();
+    if (!coding2utf16 || !list) return;
+
+    const bool sjis_mode = coding2utf16->isHalfwidthKatakana(0xA1);
+    bool double_byte_check = true;
+    const char *p = list;
+    while (*p) {
+#ifdef ENABLE_1BYTE_CHAR
+        if (*p == '`') {
+            p++;
+            double_byte_check = false;
+            continue;
+        }
+#endif
+        uint16_t unicode = 0;
+        if (coding2utf16->force_utf8) {
+            unicode = coding2utf16->convUTF8ToUTF16(&p);
+        } else if (double_byte_check) {
+            unsigned char b0 = (unsigned char)p[0];
+            if (b0 < 0x80) {
+                unicode = b0;
+                p++;
+            } else if (coding2utf16->isHalfwidthKatakana(b0)) {
+                unicode = (uint16_t)(b0 - 0xA0 + 0xFF60);
+                p++;
+            } else if (p[1] != '\0') {
+                unsigned char b1 = (unsigned char)p[1];
+                bool valid_pair = sjis_mode
+                    ? (((b0 >= 0x81 && b0 <= 0x9F) || (b0 >= 0xE0 && b0 <= 0xFC)) &&
+                       (b1 >= 0x40 && b1 <= 0xFC && b1 != 0x7F))
+                    : ((b0 >= 0x81 && b0 <= 0xFE) &&
+                       (b1 >= 0x40 && b1 <= 0xFE && b1 != 0x7F));
+                if (valid_pair) {
+                    uint16_t index = (uint16_t)(((unsigned int)b0 << 8) | (unsigned int)b1);
+                    unicode = coding2utf16->conv2UTF16(index);
+                }
+                p += 2;
+            } else {
+                p++;
+            }
+        } else {
+            unicode = (unsigned char)(*p++);
+        }
+        if (unicode != 0 && unicode != 0xFFFF) {
+            bool exists = false;
+            for (size_t i = 0; i < clickstr_utf16.size(); ++i) {
+                if (clickstr_utf16[i] == unicode) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) clickstr_utf16.push_back(unicode);
+        }
+    }
 }
 
 int ScriptHandler::checkClickstr(const char *buf, bool recursive_flag)
@@ -706,6 +762,52 @@ int ScriptHandler::checkClickstr(const char *buf, bool recursive_flag)
     }
 
     return 0;
+}
+
+int ScriptHandler::checkClickstrUtf8(const char *buf, bool recursive_flag)
+{
+    if (!buf || !buf[0]) return 0;
+    if (recursive_flag) {
+        while (*buf == '\x0E' || *buf == '\x0F') buf++;
+        if (!buf[0]) return 0;
+        if (buf[0] == '@' || buf[0] == '\\') return 1;
+    }
+    if (clickstr_utf16.empty() || !coding2utf16) return 0;
+
+    int len = UTF8_N_BYTE(buf[0]);
+    if (len <= 0 || len > 4) return 0;
+    for (int i = 1; i < len; ++i) {
+        if (buf[i] == '\0' || buf[i] == '\x0E' || buf[i] == '\x0F') return 0;
+    }
+
+    const char *p = buf;
+    uint16_t unicode = coding2utf16->convUTF8ToUTF16(&p);
+    bool matched = false;
+    for (size_t i = 0; i < clickstr_utf16.size(); ++i) {
+        if (clickstr_utf16[i] == unicode) {
+            matched = true;
+            break;
+        }
+    }
+    if (!matched) return 0;
+
+    if (!recursive_flag) {
+        bool crossed_out = false;
+        const char *scan = buf + len;
+        while (*scan == '\x0E' || *scan == '\x0F') {
+            crossed_out = (*scan == '\x0F');
+            scan++;
+        }
+        if (*scan) {
+            if (*scan == '@' || *scan == '\\') return 0;
+            if (!crossed_out || coding2utf16->force_utf8) {
+                if (checkClickstrUtf8(scan, true) > 0) return 0;
+            } else {
+                if (checkClickstr(scan, true) > 0) return 0;
+            }
+        }
+    }
+    return len;
 }
 
 int ScriptHandler::getIntVariable( VariableInfo *var_info )

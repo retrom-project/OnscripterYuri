@@ -659,8 +659,7 @@ int ONScripter::sevolCommand()
 
 void ONScripter::setwindowCore()
 {
-    sentence_font.ttf_font[0] = NULL;
-    sentence_font.ttf_font[1] = NULL;
+    sentence_font.invalidateFont();
     sentence_font.top_xy[0] = script_h.readInt();
     sentence_font.top_xy[1] = script_h.readInt();
     sentence_font.num_xy[0] = script_h.readInt();
@@ -822,7 +821,12 @@ int ONScripter::selectCommand()
 
             // Text part
             SelectLink *slink = new SelectLink();
-            setStr( &slink->text, buf );
+            std::string translated_choice;
+            if (translatePlainTextForScript(buf, translated_choice, false)) {
+                setStr( &slink->text, translated_choice.c_str() );
+            } else {
+                setStr( &slink->text, buf );
+            }
             //utils::printInfo("Select text %s\n", slink->text);
 
             // Label part
@@ -2592,16 +2596,34 @@ int ONScripter::getlogCommand()
             char *p = page->text;
             char *p2 = buf = new char[page->text_count];
             count = 0;
+            bool in_utf8_span = false;
             for (int i=0 ; i<page->text_count ; i++){
-                if (coding2utf16->force_utf8) {
-                    int leading = UTF8_N_BYTE(*p);
-                    for(int j=0; i < leading; j++) {
-                        p2[count++] = *p++;
+                if (*p == OnsTextHook::kUtf8ShiftOut) {
+                    in_utf8_span = true;
+                    p2[count++] = *p++;
+                }
+                else if (*p == OnsTextHook::kUtf8ShiftIn) {
+                    in_utf8_span = false;
+                    p2[count++] = *p++;
+                }
+                else if (in_utf8_span || coding2utf16->force_utf8) {
+                    if (*p == 0x0a) {
+                        p++;
                     }
-                    i++;
+                    else {
+                        int leading = UTF8_N_BYTE(*p);
+                        if (leading <= 0 || leading > 4) leading = 1;
+                        int copied = 0;
+                        for (int j = 0; j < leading && (i + j) < page->text_count; ++j) {
+                            if (p[0] == OnsTextHook::kUtf8ShiftIn || p[0] == OnsTextHook::kUtf8ShiftOut) break;
+                            p2[count++] = *p++;
+                            copied++;
+                        }
+                        if (copied > 1) i += copied - 1;
+                    }
                 }
                 else {
-                    if (IS_TWO_BYTE(*p)){
+                    if (IS_TWO_BYTE(*p) && i + 1 < page->text_count){
                         p2[count++] = *p++;
                         p2[count++] = *p++;
                         i++;
@@ -3296,6 +3318,11 @@ int ONScripter::cselbtnCommand()
 
     sentence_font.ttf_font[0] = csel_info.ttf_font[0];
     sentence_font.ttf_font[1] = csel_info.ttf_font[1];
+    sentence_font.ttf_fallback[0] = csel_info.ttf_fallback[0];
+    sentence_font.ttf_fallback[1] = csel_info.ttf_fallback[1];
+    sentence_font.fallback_font_path = csel_info.fallback_font_path;
+    sentence_font.fallback_font_size = csel_info.fallback_font_size;
+    sentence_font.fallback_attempted = csel_info.fallback_attempted;
 
     return RET_CONTINUE;
 }

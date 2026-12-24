@@ -70,20 +70,47 @@ int Coding2UTF16::convUTF16ToUTF8(unsigned char dst[4], uint16_t src) const {
 }
 
 unsigned short Coding2UTF16::convUTF8ToUTF16(const char **src) {
-    unsigned short utf16=0;
+    unsigned char b0 = (unsigned char)(*(*src));
+    if (b0 == 0) return 0;
 
-    if (**src & 0x80) {
-        if (**src & 0x20) {
-            utf16 |= ((unsigned short)((*(*src)++)&0x0f)) << 12;
-            utf16 |= ((unsigned short)((*(*src)++)&0x3f)) << 6;
-            utf16 |= ((unsigned short)((*(*src)++)&0x3f));
-        } else {
-            utf16 |= ((unsigned short)((*(*src)++)&0x1f)) << 6;
-            utf16 |=  (unsigned short)((*(*src)++)&0x3f);
-        }
-    } else {
-        utf16 |= (unsigned short)(*(*src)++);
+    if ((b0 & 0x80) == 0) {
+        (*src)++;
+        return (unsigned short)b0;
     }
 
-    return utf16;
+    if ((b0 & 0xE0) == 0xC0) {
+        unsigned char b1 = (unsigned char)((*src)[1]);
+        if ((b1 & 0xC0) == 0x80) {
+            (*src) += 2;
+            return (unsigned short)(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+        }
+        (*src)++;
+        return 0xFFFD;
+    }
+
+    if ((b0 & 0xF0) == 0xE0) {
+        unsigned char b1 = (unsigned char)((*src)[1]);
+        unsigned char b2 = (b1 != 0) ? (unsigned char)((*src)[2]) : 0;
+        if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+            (*src) += 3;
+            return (unsigned short)(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+        }
+        (*src)++;
+        return 0xFFFD;
+    }
+
+    if ((b0 & 0xF8) == 0xF0) {
+        unsigned char b1 = (unsigned char)((*src)[1]);
+        unsigned char b2 = (b1 != 0) ? (unsigned char)((*src)[2]) : 0;
+        unsigned char b3 = (b2 != 0) ? (unsigned char)((*src)[3]) : 0;
+        if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+            (*src) += 4;
+            return 0xFFFD;
+        }
+        (*src)++;
+        return 0xFFFD;
+    }
+
+    (*src)++;
+    return 0xFFFD;
 }

@@ -162,6 +162,17 @@ void ONScripter::setupAnimationInfo( AnimationInfo *anim, FontInfo *info )
     }
     
     if ( anim->trans_mode == AnimationInfo::TRANS_STRING ){
+        std::string translated_buf;
+        const char *render_str = anim->file_name;
+        if (render_str && render_str[0] != '\0' &&
+            strchr(render_str, OnsTextHook::kUtf8ShiftOut) == NULL) {
+            bool allow_backslash_newline =
+                info ? info->is_newline_accepted : sentence_font.is_newline_accepted;
+            if (translatePlainTextForScript(render_str, translated_buf, allow_backslash_newline)) {
+                render_str = translated_buf.c_str();
+            }
+        }
+
         FontInfo f_info = sentence_font;
         if (info) f_info = *info;
         f_info.rubyon_flag = anim->is_ruby_drawable;
@@ -171,7 +182,7 @@ void ONScripter::setupAnimationInfo( AnimationInfo *anim, FontInfo *info )
             f_info.top_xy[0] = anim->orig_pos.x;
             f_info.top_xy[1] = anim->orig_pos.y;
             if (anim->is_single_line)
-                f_info.setLineArea( strlen(anim->file_name)/2+1 );
+                f_info.setLineArea( strlen(render_str)/2+1 );
             f_info.clear();
             
             f_info.font_size_xy[0] = anim->font_size_xy[0];
@@ -179,8 +190,7 @@ void ONScripter::setupAnimationInfo( AnimationInfo *anim, FontInfo *info )
             f_info.pitch_xy[0] = anim->font_pitch[0];
             f_info.pitch_xy[1] = anim->font_pitch[1];
 
-            f_info.ttf_font[0] = NULL;
-            f_info.ttf_font[1] = NULL;
+            f_info.invalidateFont();
         }
 
         configureCompatibilityFont(anim, f_info);
@@ -189,7 +199,7 @@ void ONScripter::setupAnimationInfo( AnimationInfo *anim, FontInfo *info )
 
         SDL_Rect pos;
         if (anim->is_tight_region){
-            drawString( anim->file_name, anim->color_list[ anim->current_cell ], &f_info, false, NULL, &pos );
+            drawString( render_str, anim->color_list[ anim->current_cell ], &f_info, false, NULL, &pos );
         }
         else{
             int xy_bak[2];
@@ -218,7 +228,7 @@ void ONScripter::setupAnimationInfo( AnimationInfo *anim, FontInfo *info )
         f_info.top_xy[0] = f_info.top_xy[1] = 0;
         for ( int i=0 ; i<anim->num_of_cells ; i++ ){
             f_info.clear();
-            drawString( anim->file_name, anim->color_list[i], &f_info, false, NULL, NULL, anim );
+            drawString( render_str, anim->color_list[i], &f_info, false, NULL, NULL, anim );
             f_info.top_xy[0] += anim->orig_pos.w;
         }
     }

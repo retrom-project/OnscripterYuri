@@ -60,6 +60,7 @@ void optionHelp()
     
     printf( " load options: \n");
     printf( "  -f, --font file\tset a TTF font file\n");
+    printf( "      --cjk-font file\tset a CJK fallback/priority OTF/TTF font file\n");
     printf( "  -r, --root path\tset the root path to the archives\n");
     printf( "      --save-dir\tset save dir\n");
     printf( "      --debug:1\t\tprint debug info\n");
@@ -349,6 +350,11 @@ void parseOption(int argc, char *argv[]) {
                 argv++;
                 ons.setFontFile(argv[0]);
             }
+            else if ( !strcmp( argv[0]+1, "-cjk-font" ) ){
+                argc--;
+                argv++;
+                if (argc > 0) ons.setCjkFontFile(argv[0]);
+            }
             else if ( !strcmp( argv[0]+1, "r" ) || !strcmp( argv[0]+1, "-root" ) ){
                 argc--;
                 argv++;
@@ -549,6 +555,8 @@ int main(int argc, char *argv[])
     }
 
     if (coding2utf16 == NULL) coding2utf16 = new GBK2UTF16();
+
+    ons.initTextHookFromHost();
 
     // ----------------------------------------
     // Run ONScripter

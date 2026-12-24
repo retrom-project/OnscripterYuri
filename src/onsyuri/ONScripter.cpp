@@ -311,6 +311,7 @@ void ONScripter::initSDL()
     screen_rect.h = screen_height;
 
     coding2utf16->init();
+    rebuildDefaultKinsoku();
     if (!isnan(sharpness)) {
 #if defined(USE_GLES)
         float input_size[2] = {(float)screen_width, (float)screen_height};
@@ -418,6 +419,7 @@ ONScripter::ONScripter()
     host_text_click = CLICK_NONE;
     host_restore_slot = -1;
     host_restore_status = 0;
+    text_in_utf8_span = false;
 
     int i;
     for (i=0 ; i<MAX_SPRITE2_NUM ; i++)
@@ -453,6 +455,60 @@ void ONScripter::setCDNumber(int cdrom_drive_number)
 void ONScripter::setFontFile(const char *filename)
 {
     setStr(&default_font, filename);
+}
+
+void ONScripter::setCjkFontFile(const char *filename)
+{
+    FontInfo::cjk_font_path = filename ? filename : "";
+}
+
+void ONScripter::initTextHookFromHost()
+{
+#if defined(WEB)
+    OnsTextHook::LoadFromWebHost(text_hook);
+#endif
+    FontInfo::cjk_font_priority = text_hook.FontPriority();
+}
+
+bool ONScripter::loadTextHookBytes(const uint8_t *data, size_t size)
+{
+    bool ok = text_hook.Load(data, size);
+    FontInfo::cjk_font_priority = text_hook.FontPriority();
+    return ok;
+}
+
+void ONScripter::rewriteTextBufferForHook()
+{
+    if (!text_hook.HasTextMappings()) return;
+    char *buf = script_h.getStringBuffer();
+    if (!buf || !buf[0]) return;
+
+    std::string rewritten;
+    if (!text_hook.RewriteScriptDialogueLine(buf, coding2utf16, zenkakko_flag, rewritten)) {
+        return;
+    }
+    if (rewritten.size() >= STRING_BUFFER_LENGTH) {
+        return;
+    }
+    memcpy(buf, rewritten.data(), rewritten.size());
+    buf[rewritten.size()] = '\0';
+}
+
+bool ONScripter::translatePlainTextForScript(const char *src, std::string &out, bool allow_backslash_newline)
+{
+    if (!text_hook.HasTextMappings() || !src || !src[0]) return false;
+    return text_hook.TranslatePlainForScript(src, coding2utf16, allow_backslash_newline, out);
+}
+
+void ONScripter::syncTextUtf8Span()
+{
+    text_in_utf8_span = false;
+    const char *buf = script_h.getStringBuffer();
+    if (!buf || string_buffer_offset <= 0) return;
+    for (int i = 0; i < string_buffer_offset && buf[i] != '\0'; ++i) {
+        if (buf[i] == OnsTextHook::kUtf8ShiftOut) text_in_utf8_span = true;
+        else if (buf[i] == OnsTextHook::kUtf8ShiftIn) text_in_utf8_span = false;
+    }
 }
 
 void ONScripter::setRegistryFile(const char *filename)
@@ -816,6 +872,7 @@ void ONScripter::resetSub()
     line_enter_status = 0;
     page_enter_status = 0;
     in_textbtn_flag = false;
+    text_in_utf8_span = false;
     
     resetSentenceFont();
 

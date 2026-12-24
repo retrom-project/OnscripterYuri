@@ -39,8 +39,8 @@ def main() -> int:
         ),
         "adapterAbi": "ons-content-io-v1",
         "releaseAssets": [
-            "onsyuri.js", "onsyuri.wasm", "COPYING",
-            "rpg-runtime-release.json",
+            "onsyuri.js", "onsyuri.wasm", "cjk-font.otf", "FONT-OFL.txt",
+            "COPYING", "rpg-runtime-release.json",
         ],
     }
     if manifest != expected:
@@ -49,6 +49,7 @@ def main() -> int:
         "saveGameForHost", "loadGameForHost", "setHostPaused",
         "setHostRestoreSlot", "applyHostRestore", "isHostReady",
         "isHostCheckpointReady", "storeHostWaitFile", "loadHostWaitState",
+        "setCjkFontFile", "initTextHookFromHost",
     ))
     require("src/onsyuri/ONScripter_command.cpp", (
         "ONScripter::saveGameForHost", "ONScripter::loadGameForHost",
@@ -62,6 +63,7 @@ def main() -> int:
         "onsyuri_host_checkpoint_ready",
         "onsyuri_host_flush_save_data",
         "onsyuri_host_stop",
+        "setCjkFontFile", "initTextHookFromHost", "-cjk-font",
     ))
     require("src/onsyuri/ONScripter_event.cpp", (
         "while ( host_paused ) SDL_Delay(10);", "mouseOverCheck(x, y);",
@@ -78,7 +80,37 @@ def main() -> int:
         "ons-content-io-v1", "fopencookie", "ons_content_try_read",
         "EM_ASYNC_JS(int, ons_content_read",
     ))
-    require("CMakeLists.txt", ("-sEXIT_RUNTIME=1", "src/onsyuri/ons_content_web.cpp"))
+    require("src/onsyuri/ons_text_hook.h", (
+        "kUtf8ShiftOut", "kUtf8ShiftIn", "TextHookTable",
+        "RewriteDialogueLine", "RewriteScriptDialogueLine",
+    ))
+    require("src/onsyuri/ons_text_hook.cpp", (
+        "'R', 'T', 'X', 'T', 'T', 'H', 'K', '1'",
+        "onsyuri_web_text_hook_byte_length",
+        "onsyuri_web_text_hook_copy_bytes",
+        "onsyuri_host_text_hook_abi",
+        "ArrayBuffer.isView(raw)",
+        "[object ArrayBuffer]",
+    ))
+    require("src/onsyuri/FontInfo.h", (
+        "cjk_font_path", "cjk_font_priority", "ttf_fallback",
+    ))
+    require("src/onsyuri/FontInfo.cpp", (
+        "FontInfo::cjk_font_path", "FontInfo::cjk_font_priority",
+        "FontInfo::ensureFallbackFont",
+    ))
+    require("src/onsyuri/ScriptHandler.h", (
+        "checkClickstrUtf8", "STRING_BUFFER_LENGTH",
+    ))
+    require(".github/rpg-runtime/build-web.sh", (
+        "cjk-font.otf", "FONT-OFL.txt",
+        "faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9",
+        "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+    ))
+    require("CMakeLists.txt", (
+        "-sEXIT_RUNTIME=1", "src/onsyuri/ons_content_web.cpp",
+        "src/onsyuri/ons_text_hook.cpp",
+    ))
     return 0
 
 

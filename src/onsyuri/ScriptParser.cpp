@@ -764,6 +764,94 @@ void ScriptParser::createKeyTable( const char *key_exe )
         key_table[ring_buffer[(ring_start+i)%256]] = i;
 }
 
+static void appendKinsokuUtf16(std::vector<uint16_t> &target, const char *chrs, bool force_utf8_input)
+{
+    if (!chrs) return;
+    const bool use_utf8 = force_utf8_input || !coding2utf16 || coding2utf16->force_utf8;
+    const bool sjis_mode = (!use_utf8 && coding2utf16) ? coding2utf16->isHalfwidthKatakana(0xA1) : false;
+    const char *p = chrs;
+    while (*p != '\0') {
+        uint16_t unicode = 0;
+        if (use_utf8) {
+            unsigned char b0 = (unsigned char)p[0];
+            if ((b0 & 0x80) == 0) {
+                unicode = b0;
+                p++;
+            } else if ((b0 & 0xE0) == 0xC0 && ((unsigned char)p[1] & 0xC0) == 0x80) {
+                unicode = (uint16_t)(((b0 & 0x1F) << 6) | ((unsigned char)p[1] & 0x3F));
+                p += 2;
+            } else if ((b0 & 0xF0) == 0xE0 &&
+                       ((unsigned char)p[1] & 0xC0) == 0x80 &&
+                       ((unsigned char)p[2] & 0xC0) == 0x80) {
+                unicode = (uint16_t)(((b0 & 0x0F) << 12) |
+                                     (((unsigned char)p[1] & 0x3F) << 6) |
+                                     ((unsigned char)p[2] & 0x3F));
+                p += 3;
+            } else {
+                p++;
+            }
+        } else {
+            unsigned char b0 = (unsigned char)p[0];
+            if (b0 < 0x80) {
+                unicode = b0;
+                p++;
+            } else if (coding2utf16->isHalfwidthKatakana(b0)) {
+                unicode = (uint16_t)(b0 - 0xA0 + 0xFF60);
+                p++;
+            } else if (p[1] != '\0') {
+                unsigned char b1 = (unsigned char)p[1];
+                bool valid_pair = sjis_mode
+                    ? (((b0 >= 0x81 && b0 <= 0x9F) || (b0 >= 0xE0 && b0 <= 0xFC)) &&
+                       (b1 >= 0x40 && b1 <= 0xFC && b1 != 0x7F))
+                    : ((b0 >= 0x81 && b0 <= 0xFE) &&
+                       (b1 >= 0x40 && b1 <= 0xFE && b1 != 0x7F));
+                if (valid_pair) {
+                    uint16_t index = (uint16_t)(((unsigned int)b0 << 8) | (unsigned int)b1);
+                    unicode = coding2utf16->conv2UTF16(index);
+                }
+                p += 2;
+            } else {
+                p++;
+            }
+        }
+        if (unicode != 0 && unicode != 0xFFFF) {
+            bool exists = false;
+            for (size_t i = 0; i < target.size(); ++i) {
+                if (target[i] == unicode) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) target.push_back(unicode);
+        }
+    }
+}
+
+static bool matchKinsokuUtf16(const std::vector<uint16_t> &list, const char *str, const char *end)
+{
+    if (list.empty() || !str || !coding2utf16) return false;
+    if (end && str >= end) return false;
+    if (!*str) return false;
+
+    int len = UTF8_N_BYTE(*str);
+    if (len <= 0 || len > 4) return false;
+    if (end && str + len > end) return false;
+    for (int i = 1; i < len; ++i) {
+        if (str[i] == '\0' || str[i] == '\x0E' || str[i] == '\x0F') return false;
+    }
+    const char *p = str;
+    uint16_t unicode = coding2utf16->convUTF8ToUTF16(&p);
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (list[i] == unicode) return true;
+    }
+    return false;
+}
+
+void ScriptParser::rebuildDefaultKinsoku()
+{
+    setKinsoku(DEFAULT_START_KINSOKU, DEFAULT_END_KINSOKU, false);
+}
+
 void ScriptParser::setKinsoku(const char *start_chrs, const char *end_chrs, bool add)
 {
     int i;
@@ -850,10 +938,23 @@ void ScriptParser::setKinsoku(const char *start_chrs, const char *end_chrs, bool
     }
     num_end_kinsoku += num_end;
     delete[] tmp;
+
+    if (!add) {
+        start_kinsoku_utf16.clear();
+        end_kinsoku_utf16.clear();
+    }
+    const bool force_utf8_input = (coding2utf16 == NULL);
+    appendKinsokuUtf16(start_kinsoku_utf16, start_chrs, force_utf8_input);
+    appendKinsokuUtf16(end_kinsoku_utf16, end_chrs, force_utf8_input);
 }
 
-bool ScriptParser::isStartKinsoku(const char *str)
+bool ScriptParser::isStartKinsoku(const char *str, bool utf8_mode, const char *end)
 {
+    if (!str || (end && str >= end) || !*str) return false;
+    if (utf8_mode || (coding2utf16 && coding2utf16->force_utf8)) {
+        return matchKinsokuUtf16(start_kinsoku_utf16, str, end);
+    }
+    if (end && str + 1 >= end) return false;
     for (int i=0; i<num_start_kinsoku; i++) {
         if ((start_kinsoku[i].chr[0] == *str) &&
             (start_kinsoku[i].chr[1] == *(str+1)))
@@ -862,8 +963,13 @@ bool ScriptParser::isStartKinsoku(const char *str)
     return false;
 }
 
-bool ScriptParser::isEndKinsoku(const char *str)
+bool ScriptParser::isEndKinsoku(const char *str, bool utf8_mode, const char *end)
 {
+    if (!str || (end && str >= end) || !*str) return false;
+    if (utf8_mode || (coding2utf16 && coding2utf16->force_utf8)) {
+        return matchKinsokuUtf16(end_kinsoku_utf16, str, end);
+    }
+    if (end && str + 1 >= end) return false;
     for (int i=0; i<num_end_kinsoku; i++) {
         if ((end_kinsoku[i].chr[0] == *str) &&
             (end_kinsoku[i].chr[1] == *(str+1)))

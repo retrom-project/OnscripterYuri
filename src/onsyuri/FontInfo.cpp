@@ -66,10 +66,88 @@ static struct FontContainer{
 char *FontInfo::cache_font_file = NULL;
 void *FontInfo::font_cache = NULL;
 int FontInfo::font_cache_size = 0;
+std::string FontInfo::cjk_font_path;
+bool FontInfo::cjk_font_priority = false;
+
+static FontContainer *openOrGetFontContainer(const std::string &font_path_str, int font_size)
+{
+    if (font_size <= 0 || font_path_str.empty()) return NULL;
+    const char *font_file = font_path_str.c_str();
+    FontContainer *fc = &root_font_container;
+    while (fc->next) {
+        if (fc->next->size == font_size && fc->next->path == font_path_str) break;
+        fc = fc->next;
+    }
+    if (!fc->next) {
+        SDL_RWops *rwops = NULL;
+        bool useFile = (FontInfo::cache_font_file == NULL || strcmp(FontInfo::cache_font_file, font_file) != 0);
+        if (useFile) {
+#if defined(ANDROID) || defined(WEB)
+            FILE *fp = fopen(font_file, "rb");
+            if (fp) rwops = SDL_RWFromFP(fp, SDL_TRUE);
+            // utils::printInfo("## onsyuri FontInfo::openFont %s, fp=%p, rwops=%p\n", font_file, fp, rwops);
+#else
+            rwops = SDL_RWFromFile(font_file, "rb");
+            // utils::printInfo("## onsyuri FontInfo::openFont %s, useFile=%d, rwops=%p\n", font_file, useFile, rwops);
+#endif
+        } else {
+            rwops = SDL_RWFromConstMem(FontInfo::font_cache, FontInfo::font_cache_size);
+        }
+        if (rwops == NULL) return NULL;
+
+        FontContainer *node = new FontContainer();
+        node->size = font_size;
+        node->path = font_path_str;
+#if defined(PSP)
+        SDL_RWclose(rwops);
+        node->rw_ops = SDL_RWFromFile(font_file, "r");
+        node->font[0] = TTF_OpenFontRW(node->rw_ops, SDL_TRUE, font_size);
+#if (SDL_TTF_MAJOR_VERSION>=2) && (SDL_TTF_MINOR_VERSION>=0) && (SDL_TTF_PATCHLEVEL>=10)
+        node->font[1] = TTF_OpenFontRW(node->rw_ops, SDL_TRUE, font_size);
+        if (node->font[1]) TTF_SetFontOutline(node->font[1], 1);
+#endif
+        node->power_resume_number = psp_power_resume_number;
+        strcpy(node->name, font_file);
+#else
+        if (useFile) node->font[0] = TTF_OpenFontRW(rwops, SDL_TRUE, font_size);
+        else {
+            SDL_RWclose(rwops);
+            node->font[0] = TTF_OpenFontRW(SDL_RWFromConstMem(FontInfo::font_cache, FontInfo::font_cache_size), 1, font_size);
+        }
+        FILE *outline_fp = useFile ? fopen(font_file, "rb") : NULL;
+        SDL_RWops *outline_rw = outline_fp ? SDL_RWFromFP(outline_fp, SDL_TRUE) : NULL;
+        if (useFile) node->font[1] = outline_rw ? TTF_OpenFontRW(outline_rw, SDL_TRUE, font_size) : NULL;
+        else node->font[1] = TTF_OpenFontRW(SDL_RWFromConstMem(FontInfo::font_cache, FontInfo::font_cache_size), 1, font_size);
+
+        if (node->font[1] == nullptr) {
+            utils::printError("Open font failed: %s\n", TTF_GetError());
+        } else {
+            TTF_SetFontOutline(node->font[1], 1);
+        }
+#endif
+        if (!node->font[0]) {
+            if (node->font[1]) TTF_CloseFont(node->font[1]);
+            delete node;
+            return NULL;
+        }
+        fc->next = node;
+    }
+#if defined(PSP)
+    else if (fc->next->power_resume_number != psp_power_resume_number) {
+        FILE *fp = fopen(fc->next->name, "r");
+        fc->next->rw_ops->hidden.stdio.fp = fp;
+        fc->next->power_resume_number = psp_power_resume_number;
+    }
+#endif
+    return fc->next;
+}
 
 FontInfo::FontInfo()
 {
     ttf_font[0] = ttf_font[1] = NULL;
+    ttf_fallback[0] = ttf_fallback[1] = NULL;
+    fallback_font_size = 0;
+    fallback_attempted = false;
 
     color[0]        = color[1]        = color[2]        = 0xff;
     on_color[0]     = on_color[1]     = on_color[2]     = 0xff;
@@ -82,10 +160,19 @@ FontInfo::FontInfo()
     reset();
 }
 
+void FontInfo::invalidateFont()
+{
+    ttf_font[0] = ttf_font[1] = NULL;
+    ttf_fallback[0] = ttf_fallback[1] = NULL;
+    fallback_font_path.clear();
+    fallback_font_size = 0;
+    fallback_attempted = false;
+}
+
 void FontInfo::reset()
 {
     font_path.clear();
-    ttf_font[0] = ttf_font[1] = NULL;
+    invalidateFont();
     tateyoko_mode = YOKO_MODE;
     clear();
 
@@ -95,9 +182,26 @@ void FontInfo::reset()
     is_newline_accepted = false;
 }
 
+bool FontInfo::ensureFallbackFont()
+{
+    if (ttf_fallback[0] != NULL) return true;
+    if (fallback_attempted || fallback_font_path.empty() || fallback_font_size <= 0) {
+        return false;
+    }
+    fallback_attempted = true;
+    FontContainer *fc = openOrGetFontContainer(fallback_font_path, fallback_font_size);
+    if (!fc || !fc->font[0]) return false;
+    ttf_fallback[0] = (void*)fc->font[0];
+    ttf_fallback[1] = (void*)fc->font[1];
+    return true;
+}
+
 void *FontInfo::openFont( char *font_file, int ratio1, int ratio2 )
 {
-    if (!font_path.empty()) font_file = const_cast<char *>(font_path.c_str());
+    std::string requested_path = !font_path.empty()
+        ? font_path
+        : (font_file ? std::string(font_file) : std::string());
+
     int font_size;
     if ( font_size_xy[0] < font_size_xy[1] )
         font_size = font_size_xy[0];
@@ -105,69 +209,45 @@ void *FontInfo::openFont( char *font_file, int ratio1, int ratio2 )
         font_size = font_size_xy[1];
 
     font_size = font_size * ratio1 / ratio2;
-    if (font_size <= 0 || !font_file) return NULL;
-    FontContainer *fc = &root_font_container;
-    while( fc->next ){
-        if (fc->next->size == font_size && fc->next->path == font_file) break;
-        fc = fc->next;
-    }
-    if ( !fc->next ){
-        fc->next = new FontContainer();
-        fc->next->size = font_size;
-        fc->next->path = font_file;
-        SDL_RWops *rwops = NULL;
-        bool useFile = (cache_font_file == NULL || strcmp(cache_font_file, font_file) != 0);
-        if (useFile) {
-#if defined(ANDROID) || defined(WEB)
-            FILE *fp = fopen(font_file, "rb");
-            if(fp) rwops = SDL_RWFromFP(fp, SDL_TRUE);
-            // utils::printInfo("## onsyuri FontInfo::openFont %s, fp=%p, rwops=%p\n", font_file, fp, rwops);
-#else
-            rwops = SDL_RWFromFile(font_file, "rb");
-            // utils::printInfo("## onsyuri FontInfo::openFont %s, useFile=%d, rwops=%p\n", font_file, useFile, rwops);
-#endif
-        } else {
-          rwops = SDL_RWFromConstMem(font_cache, font_cache_size);
-        }
-        if ( rwops == NULL ) return NULL;
-#if defined(PSP)
-        fc->next->rw_ops = SDL_RWFromFile(font_file, "r");
-        fc->next->font[0] = TTF_OpenFontRW( fc->next->rw_ops, SDL_TRUE, font_size );
-#if (SDL_TTF_MAJOR_VERSION>=2) && (SDL_TTF_MINOR_VERSION>=0) && (SDL_TTF_PATCHLEVEL>=10)
-        fc->next->font[1] = TTF_OpenFontRW( fc->next->rw_ops, SDL_TRUE, font_size );
-        TTF_SetFontOutline(fc->next->font[1], 1);
-#endif
-        fc->next->power_resume_number = psp_power_resume_number;
-        strcpy(fc->next->name, font_file);
-#else
-        // fix android or web with fdopen 
-        if (useFile) fc->next->font[0] = TTF_OpenFontRW(rwops, SDL_TRUE, font_size);
-        else fc->next->font[0] = TTF_OpenFontRW(SDL_RWFromConstMem(font_cache, font_cache_size), 1, font_size);
-        FILE *outline_fp = useFile ? ::fopen(font_file, "rb") : NULL;
-        SDL_RWops *outline_rw = outline_fp ? SDL_RWFromFP(outline_fp, SDL_TRUE) : NULL;
-        if (useFile) fc->next->font[1] = outline_rw ? TTF_OpenFontRW(outline_rw, SDL_TRUE, font_size) : NULL;
-        else fc->next->font[1] = TTF_OpenFontRW(SDL_RWFromConstMem(font_cache, font_cache_size), 1, font_size);
-        
-        if (fc->next->font[1] == nullptr) {
-            utils::printError("Open font failed: %s\n", TTF_GetError());
-        }
-        TTF_SetFontOutline(fc->next->font[1], 1);
+    invalidateFont();
+    if (font_size <= 0) return NULL;
+    fallback_font_size = font_size;
 
-#endif
+    if (cjk_font_priority && !cjk_font_path.empty()) {
+        FontContainer *cjk_fc = openOrGetFontContainer(cjk_font_path, font_size);
+        if (cjk_fc && cjk_fc->font[0]) {
+            ttf_font[0] = (void*)cjk_fc->font[0];
+            ttf_font[1] = (void*)cjk_fc->font[1];
+            if (!requested_path.empty() && requested_path != cjk_font_path) {
+                fallback_font_path = requested_path;
+            }
+            return cjk_fc->font;
+        }
     }
-#if defined(PSP)
-    else if (fc->next->power_resume_number != psp_power_resume_number){
-        FILE *fp = fopen(fc->next->name, "r");
-        fc->next->rw_ops->hidden.stdio.fp = fp;
-        fc->next->power_resume_number = psp_power_resume_number;
-    }
-#endif
 
-    if (!fc->next->font[0]) return NULL;
-    ttf_font[0] = (void*)fc->next->font[0];
-    ttf_font[1] = (void*)fc->next->font[1];
-    
-    return fc->next->font;
+    if (!requested_path.empty()) {
+        FontContainer *primary_fc = openOrGetFontContainer(requested_path, font_size);
+        if (primary_fc && primary_fc->font[0]) {
+            ttf_font[0] = (void*)primary_fc->font[0];
+            ttf_font[1] = (void*)primary_fc->font[1];
+            if (!cjk_font_path.empty() && cjk_font_path != requested_path) {
+                fallback_font_path = cjk_font_path;
+                ensureFallbackFont();
+            }
+            return primary_fc->font;
+        }
+    }
+
+    if (!cjk_font_priority && !cjk_font_path.empty() && cjk_font_path != requested_path) {
+        FontContainer *cjk_fc = openOrGetFontContainer(cjk_font_path, font_size);
+        if (cjk_fc && cjk_fc->font[0]) {
+            ttf_font[0] = (void*)cjk_fc->font[0];
+            ttf_font[1] = (void*)cjk_fc->font[1];
+            return cjk_fc->font;
+        }
+    }
+
+    return NULL;
 }
 
 void FontInfo::setTateyokoMode( int tateyoko_mode )
