@@ -509,6 +509,7 @@ set(ONSYURI_CODE
     src/onsyuri/onscripter_main.cpp
     src/onsyuri/ons_content_web.cpp
     src/onsyuri/ons_audio_web.cpp
+    src/onsyuri/ons_text_hook.cpp
     src/onsyuri/ONScripter_rmenu.cpp
     src/onsyuri/ONScripter_sound.cpp
     src/onsyuri/ONScripter_text.cpp

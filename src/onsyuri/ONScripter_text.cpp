@@ -72,40 +72,134 @@ void ONScripter::shiftHalfPixelY(SDL_Surface *surface)
     SDL_UnlockSurface( surface );
 }
 
-void ONScripter::drawGlyph( SDL_Surface *dst_surface, FontInfo *info, SDL_Color &color, char* text, int xy[2], AnimationInfo *cache_info, SDL_Rect *clip, SDL_Rect &dst_rect )
+static unsigned short decodeGlyphUnicode(const char *text, bool use_utf8, bool &is_single_byte)
 {
-    unsigned short unicode;
-    if (IS_TWO_BYTE(text[0])){
-        if(coding2utf16->force_utf8) {
-            unicode = coding2utf16->convUTF8ToUTF16((const char **)&text);
+    if (!text || text[0] == '\0') {
+        is_single_byte = true;
+        return 0;
+    }
+    if (use_utf8) {
+        int n = UTF8_N_BYTE(text[0]);
+        if (n <= 0 || n > 4) n = 1;
+        is_single_byte = (n == 1);
+        const char *p = text;
+        return coding2utf16->convUTF8ToUTF16(&p);
+    }
+    if (IS_TWO_BYTE(text[0])) {
+        is_single_byte = false;
+        unsigned index = ((unsigned char*)text)[0];
+        index = (index << 8) | ((unsigned char*)text)[1];
+        return coding2utf16->conv2UTF16(index);
+    }
+    is_single_byte = true;
+    if ((text[0] & 0xe0) == 0xa0 || (text[0] & 0xe0) == 0xc0)
+        return ((unsigned char*)text)[0] - 0xa0 + 0xff60;
+    return (unsigned char)text[0];
+}
+
+static void selectGlyphFonts(FontInfo *info, unsigned short unicode,
+                             TTF_Font *&render_font, TTF_Font *&outline_font)
+{
+    render_font = (TTF_Font *)info->ttf_font[0];
+    outline_font = (TTF_Font *)info->ttf_font[1];
+    if (render_font && unicode != 0 && !TTF_GlyphIsProvided(render_font, unicode)) {
+        if (info->ensureFallbackFont() &&
+            info->ttf_fallback[0] &&
+            TTF_GlyphIsProvided((TTF_Font *)info->ttf_fallback[0], unicode)) {
+            render_font = (TTF_Font *)info->ttf_fallback[0];
+            outline_font = (TTF_Font *)info->ttf_fallback[1];
+        }
+    }
+}
+
+void ONScripter::measureCharAdvance( const char *text, FontInfo *info, bool use_utf8, int &hankaku_step, int &target_step_px )
+{
+    bool is_single_byte = false;
+    const unsigned short unicode = decodeGlyphUnicode( text, use_utf8, is_single_byte );
+
+    TTF_Font *render_font = NULL;
+    TTF_Font *outline_font = NULL;
+    selectGlyphFonts( info, unicode, render_font, outline_font );
+    (void)outline_font;
+
+    int minx = 0, maxx = 0, miny = 0, maxy = 0, advanced = 0;
+    if (render_font &&
+        TTF_GlyphMetrics(render_font, unicode, &minx, &maxx, &miny, &maxy, &advanced) != 0) {
+        minx = maxx = miny = maxy = advanced = 0;
+    }
+
+    const int glyph_w_scaled = FontInfo::calcScaledGlyphWidth(minx, maxx, advanced);
+    const int logical_glyph_w =
+        FontInfo::scaleGlyphWidthToLogical(glyph_w_scaled, screen_ratio1, screen_ratio2);
+    info->computeCharAdvance(unicode, is_single_byte, logical_glyph_w, hankaku_step, target_step_px);
+}
+
+void ONScripter::drawGlyph( SDL_Surface *dst_surface, FontInfo *info, SDL_Color &color, char* text, int xy[2], AnimationInfo *cache_info, SDL_Rect *clip, SDL_Rect &dst_rect, bool utf8_mode )
+{
+    const bool use_utf8 = utf8_mode || coding2utf16->force_utf8;
+    bool is_single_byte = false;
+    const unsigned short unicode = decodeGlyphUnicode( text, use_utf8, is_single_byte );
+    (void)is_single_byte;
+
+    TTF_Font *render_font = NULL;
+    TTF_Font *outline_font = NULL;
+    selectGlyphFonts( info, unicode, render_font, outline_font );
+
+    int minx = 0, maxx = 0, miny = 0, maxy = 0, advanced = 0;
+#if 0
+    if (TTF_GetFontStyle( render_font ) !=
+        (info->is_bold?TTF_STYLE_BOLD:TTF_STYLE_NORMAL) )
+        TTF_SetFontStyle( render_font, (info->is_bold?TTF_STYLE_BOLD:TTF_STYLE_NORMAL));
+#endif    
+    if (render_font &&
+        TTF_GlyphMetrics( render_font, unicode,
+                          &minx, &maxx, &miny, &maxy, &advanced ) != 0) {
+        minx = maxx = miny = maxy = advanced = 0;
+    }
+    const int glyph_w_scaled = FontInfo::calcScaledGlyphWidth( minx, maxx, advanced );
+    const int font_h_scaled = render_font ? TTF_FontHeight(render_font) : 0;
+    //utils::printInfo("min %d %d %d %d %d %d\n", minx, maxx, miny, maxy, advanced,TTF_FontAscent(render_font)  );
+
+    bool rotate_flag = false;
+    if ( info->getTateyokoMode() == FontInfo::TATE_MODE &&
+         (use_utf8 ? !IS_TWO_BYTE(text[0]) : IS_ROTATION_REQUIRED(text)) ) rotate_flag = true;
+    
+    dst_rect.x = xy[0];
+    dst_rect.y = xy[1];
+
+    dst_rect.y -= (font_h_scaled - info->font_size_xy[1]*screen_ratio1/screen_ratio2)/2;
+
+    if ( rotate_flag ) dst_rect.x += miny - minx;
+        
+    if ( !use_utf8 && info->getTateyokoMode() == FontInfo::TATE_MODE && IS_TRANSLATION_REQUIRED(text) ){
+        dst_rect.x += info->font_size_xy[0]/2;
+        dst_rect.y -= info->font_size_xy[0]/2;
+    }
+
+    if ( !dst_surface && !cache_info ) {
+        if ( rotate_flag ) {
+            dst_rect.w = font_h_scaled;
+            dst_rect.h = glyph_w_scaled;
         }
         else {
-            unsigned index = ((unsigned char*)text)[0];
-            index = index << 8 | ((unsigned char*)text)[1];
-            unicode = coding2utf16->conv2UTF16( index );
+            dst_rect.w = glyph_w_scaled;
+            dst_rect.h = font_h_scaled;
         }
-    }
-    else{
-        if ((text[0] & 0xe0) == 0xa0 || (text[0] & 0xe0) == 0xc0) unicode = ((unsigned char*)text)[0] - 0xa0 + 0xff60;
-        else unicode = text[0];
+        return;
     }
 
-    int minx, maxx, miny, maxy, advanced;
-#if 0
-    if (TTF_GetFontStyle( (TTF_Font*)info->ttf_font[0] ) !=
-        (info->is_bold?TTF_STYLE_BOLD:TTF_STYLE_NORMAL) )
-        TTF_SetFontStyle( (TTF_Font*)info->ttf_font[0], (info->is_bold?TTF_STYLE_BOLD:TTF_STYLE_NORMAL));
-#endif    
-    TTF_GlyphMetrics( (TTF_Font*)info->ttf_font[0], unicode,
-                      &minx, &maxx, &miny, &maxy, &advanced );
-    //utils::printInfo("min %d %d %d %d %d %d\n", minx, maxx, miny, maxy, advanced,TTF_FontAscent((TTF_Font*)info->ttf_font[0])  );
+    if ( !render_font ) {
+        dst_rect.w = 0;
+        dst_rect.h = 0;
+        return;
+    }
 
-    static SDL_Color fcol={0xff, 0xff, 0xff}, bcol={0, 0, 0};
-    SDL_Surface *tmp_surface = TTF_RenderGlyph_Shaded((TTF_Font*)info->ttf_font[0], unicode, fcol, bcol);
+    static SDL_Color fcol={0xff, 0xff, 0xff, 0}, bcol={0, 0, 0, 0};
+    SDL_Surface *tmp_surface = TTF_RenderGlyph_Shaded(render_font, unicode, fcol, bcol);
     
-    SDL_Color scolor = {0, 0, 0};
+    SDL_Color scolor = {0, 0, 0, 0};
     SDL_Surface *tmp_surface_s = tmp_surface;
-    if (info->is_shadow && render_font_outline){
+    if (info->is_shadow && render_font_outline && outline_font){
         unsigned char max_color = color.r;
         if (max_color < color.g) max_color = color.g;
         if (max_color < color.b) max_color = color.b;
@@ -113,26 +207,11 @@ void ONScripter::drawGlyph( SDL_Surface *dst_surface, FontInfo *info, SDL_Color 
         else                  scolor.r = 0;
         scolor.g = scolor.b = scolor.r;
 
-        tmp_surface_s = TTF_RenderGlyph_Shaded((TTF_Font*)info->ttf_font[1], unicode, fcol, bcol);
+        tmp_surface_s = TTF_RenderGlyph_Shaded(outline_font, unicode, fcol, bcol);
         if (tmp_surface && tmp_surface_s){
             if ((tmp_surface_s->w-tmp_surface->w) & 1) shiftHalfPixelX(tmp_surface_s);
             if ((tmp_surface_s->h-tmp_surface->h) & 1) shiftHalfPixelY(tmp_surface_s);
         }
-    }
-
-    bool rotate_flag = false;
-    if ( info->getTateyokoMode() == FontInfo::TATE_MODE && IS_ROTATION_REQUIRED(text) ) rotate_flag = true;
-    
-    dst_rect.x = xy[0];
-    dst_rect.y = xy[1];
-
-    dst_rect.y -= (TTF_FontHeight((TTF_Font*)info->ttf_font[0]) - info->font_size_xy[1]*screen_ratio1/screen_ratio2)/2;
-
-    if ( rotate_flag ) dst_rect.x += miny - minx;
-        
-    if ( info->getTateyokoMode() == FontInfo::TATE_MODE && IS_TRANSLATION_REQUIRED(text) ){
-        dst_rect.x += info->font_size_xy[0]/2;
-        dst_rect.y -= info->font_size_xy[0]/2;
     }
 
     if (info->is_shadow && tmp_surface_s){
@@ -185,7 +264,7 @@ void ONScripter::drawGlyph( SDL_Surface *dst_surface, FontInfo *info, SDL_Color 
         SDL_FreeSurface(tmp_surface);
 }
 
-void ONScripter::drawChar( char* text, FontInfo *info, bool flush_flag, bool lookback_flag, SDL_Surface *surface, AnimationInfo *cache_info, SDL_Rect *clip )
+void ONScripter::drawChar( char* text, FontInfo *info, bool flush_flag, bool lookback_flag, SDL_Surface *surface, AnimationInfo *cache_info, SDL_Rect *clip, bool utf8_mode )
 {
     //utils::printInfo("draw %x-%x[%s] %d, %d\n", text[0], text[1], text, info->xy[0], info->xy[1] );
     
@@ -201,33 +280,55 @@ void ONScripter::drawChar( char* text, FontInfo *info, bool flush_flag, bool loo
         info->openFont( font_file, screen_ratio1, screen_ratio2 );
 #endif
 
-    if ( info->isEndOfLine() ){
-        info->newLine();
-        for (int i=0 ; i<indent_offset ; i++){
-            if (lookback_flag){
-                current_page->add(0x81);
-                current_page->add(0x40);
+    const bool use_utf8 = utf8_mode || coding2utf16->force_utf8;
+    char text2[5] = {0, 0, 0, 0, 0};
+    int utf8_len = 0;
+    if (use_utf8) {
+        utf8_len = UTF8_N_BYTE(text[0]);
+        if (utf8_len <= 0 || utf8_len > 4) utf8_len = 1;
+        for (int k = 0; k < utf8_len; ++k) {
+            if (text[k] == '\0') {
+                utf8_len = k > 0 ? k : 1;
+                break;
             }
-            info->advanceCharInHankaku(2);
+            text2[k] = text[k];
         }
+    } else {
+        text2[0] = text[0];
+        if (IS_TWO_BYTE(text[0])) text2[1] = text[1];
     }
-
-    info->old_xy[0] = info->x(false);
-    info->old_xy[1] = info->y(false);
-
-    char text2[5] = {text[0], 0, 0, 0, 0};
-    if (coding2utf16->force_utf8) strncpy(text2, text, UTF8_N_BYTE(text[0]));
-    else if (IS_TWO_BYTE(text[0])) text2[1] = text[1];
 
     // draw 2 char or 1 wide char
     for (int i=0 ; i<2 ; i++){
+        int hankaku_step = 2;
+        int target_step_px = info->pitch_xy[info->getTateyokoMode()];
+        measureCharAdvance( text2, info, use_utf8, hankaku_step, target_step_px );
+
+        bool wrapped = false;
+        if ( info->isEndOfLine() || info->willOverflowLine(target_step_px) ){
+            wrapped = true;
+            info->newLine();
+            for (int k=0 ; k<indent_offset ; k++){
+                if (lookback_flag){
+                    current_page->add(0x81);
+                    current_page->add(0x40);
+                }
+                info->advanceCharInHankaku(2);
+            }
+        }
+
+        if (i == 0 || wrapped) {
+            info->old_xy[0] = info->x(false);
+            info->old_xy[1] = info->y(false);
+        }
+
         int xy[2];
         xy[0] = info->x() * screen_ratio1 / screen_ratio2;
         xy[1] = info->y() * screen_ratio1 / screen_ratio2;
     
-        SDL_Color color = {info->color[0], info->color[1], info->color[2]};
+        SDL_Color color = {info->color[0], info->color[1], info->color[2], 0};
         SDL_Rect dst_rect;
-        drawGlyph( surface, info, color, text2, xy, cache_info, clip, dst_rect );
+        drawGlyph( surface, info, color, text2, xy, cache_info, clip, dst_rect, use_utf8 );
 
         if ( surface == accumulation_surface &&
              !flush_flag &&
@@ -244,19 +345,49 @@ void ONScripter::drawChar( char* text, FontInfo *info, bool flush_flag, bool loo
             flushDirect( dst_rect, REFRESH_NONE_MODE );
         }
 
-        if (IS_TWO_BYTE(text[0])){
-            info->advanceCharInHankaku(2);
-            break;
+        if (info->getTateyokoMode() == FontInfo::TATE_MODE) {
+            info->advanceCharInHankaku(hankaku_step);
+        } else {
+            info->advanceChar(hankaku_step, target_step_px);
         }
-        info->advanceCharInHankaku(1);
-        text2[0] = text[1];
-        if (text2[0] == 0) break;
-    }
 
-    if ( lookback_flag ){
-        current_page->add( text[0] );
-        if (text[1]) current_page->add( text[1] );
-        if (text[2]) current_page->add( text[2] );
+        if ( lookback_flag ){
+            if ( utf8_mode && !coding2utf16->force_utf8 ){
+                current_page->add( OnsTextHook::kUtf8ShiftOut );
+                for ( int k = 0; k < utf8_len; ++k )
+                    current_page->add( text2[k] );
+                current_page->add( OnsTextHook::kUtf8ShiftIn );
+            }
+            else if ( coding2utf16->force_utf8 ){
+                int n = (i == 0) ? utf8_len : 1;
+                for ( int k = 0; k < n; ++k )
+                    current_page->add( text2[k] );
+            }
+            else {
+                if (IS_TWO_BYTE(text[0])){
+                    current_page->add( text[0] );
+                    if (text[1]) current_page->add( text[1] );
+                    if (text[2]) current_page->add( text[2] );
+                }
+                else {
+                    current_page->add( text2[0] );
+                    if (i == 1 && text[2]) current_page->add( text[2] );
+                }
+            }
+        }
+
+        if (use_utf8) {
+            if (utf8_len > 1 || utf8_mode) break;
+            text2[0] = text[1];
+            text2[1] = 0;
+            if (text2[0] == 0) break;
+        }
+        else {
+            if (IS_TWO_BYTE(text[0])) break;
+            text2[0] = text[1];
+            text2[1] = 0;
+            if (text2[0] == 0) break;
+        }
     }
 }
 
@@ -267,6 +398,9 @@ void ONScripter::drawString( const char *str, uchar3 color, FontInfo *info, bool
     int start_xy[2];
     start_xy[0] = info->xy[0];
     start_xy[1] = info->xy[1];
+    int start_offset_xy[2];
+    start_offset_xy[0] = info->line_offset_xy[0];
+    start_offset_xy[1] = info->line_offset_xy[1];
 
     /* ---------------------------------------- */
     /* Draw selected characters */
@@ -275,9 +409,47 @@ void ONScripter::drawString( const char *str, uchar3 color, FontInfo *info, bool
     for ( i=0 ; i<3 ; i++ ) info->color[i] = color[i];
 
     bool skip_whitespace_flag = true;
+    bool in_utf8_span = false;
     char text[5] = { '\0', '\0', '\0', '\0', '\0' };
     while( *str ){
-        while (*str == ' ' && skip_whitespace_flag) str++;
+        if (!in_utf8_span) {
+            while (*str == ' ' && skip_whitespace_flag) str++;
+        }
+        if (!*str) break;
+
+        if (*str == OnsTextHook::kUtf8ShiftOut) {
+            in_utf8_span = true;
+            str++;
+            continue;
+        }
+        if (*str == OnsTextHook::kUtf8ShiftIn) {
+            in_utf8_span = false;
+            str++;
+            continue;
+        }
+
+        if (in_utf8_span) {
+            if (*str == 0x0a) {
+                info->newLine();
+                str++;
+                continue;
+            }
+            memset(text, 0, sizeof(text));
+            int leading = UTF8_N_BYTE(*str);
+            if (leading <= 0 || leading > 4) leading = 1;
+            if (leading > 1 && checkLineBreak(str, info, true)) {
+                info->newLine();
+                for (int k = 0; k < indent_offset; k++)
+                    info->advanceCharInHankaku(2);
+            }
+            for (int j = 0; j < leading && *str &&
+                 *str != OnsTextHook::kUtf8ShiftIn &&
+                 *str != OnsTextHook::kUtf8ShiftOut; j++) {
+                text[j] = *str++;
+            }
+            drawChar( text, info, false, false, surface, cache_info, NULL, true );
+            continue;
+        }
 
 #ifdef ENABLE_1BYTE_CHAR
         if ( *str == '`' ){
@@ -325,20 +497,22 @@ void ONScripter::drawString( const char *str, uchar3 color, FontInfo *info, bool
 #endif
 
         if ( IS_TWO_BYTE(*str) ){
-            if ( checkLineBreak( str, info ) ){
+            if ( checkLineBreak( str, info, coding2utf16->force_utf8 ) ){
                 info->newLine();
-                for (int i=0 ; i<indent_offset ; i++)
+                for (int k=0 ; k<indent_offset ; k++)
                     info->advanceCharInHankaku(2);
             }
+            memset(text, 0, sizeof(text));
             if (coding2utf16->force_utf8) {
                 int leading = UTF8_N_BYTE(*str);
-                for(int j=0; j<leading; j++) {
+                if (leading <= 0 || leading > 4) leading = 1;
+                for(int j=0; j<leading && *str; j++) {
                     text[j] = *str++;
                 }
             }
             else {
                 text[0] = *str++;
-                text[1] = *str++;
+                if (*str) text[1] = *str++;
             }
             drawChar( text, info, false, false, surface, cache_info );
         }
@@ -347,9 +521,17 @@ void ONScripter::drawString( const char *str, uchar3 color, FontInfo *info, bool
             str++;
         }
         else if (*str){
+            memset(text, 0, sizeof(text));
             text[0] = *str++;
-            if (*str && *str != 0x0a && pack_hankaku) text[1] = *str++;
-            else                                      text[1] = 0;
+            if (*str && *str != 0x0a &&
+                *str != OnsTextHook::kUtf8ShiftOut &&
+                *str != OnsTextHook::kUtf8ShiftIn &&
+                !IS_TWO_BYTE(*str) &&
+                !(*str == '\\' && info->is_newline_accepted) &&
+                pack_hankaku)
+                text[1] = *str++;
+            else
+                text[1] = 0;
             drawChar( text, info, false, false, surface, cache_info );
         }
     }
@@ -357,7 +539,7 @@ void ONScripter::drawString( const char *str, uchar3 color, FontInfo *info, bool
 
     /* ---------------------------------------- */
     /* Calculate the area of selection */
-    SDL_Rect clipped_rect = info->calcUpdatedArea(start_xy, screen_ratio1, screen_ratio2);
+    SDL_Rect clipped_rect = info->calcUpdatedArea(start_xy, screen_ratio1, screen_ratio2, start_offset_xy);
 
     SDL_Rect scaled_clipped_rect;
     scaled_clipped_rect.x = clipped_rect.x * screen_ratio1 / screen_ratio2;
@@ -378,18 +560,46 @@ void ONScripter::drawString( const char *str, uchar3 color, FontInfo *info, bool
     if ( rect ) *rect = clipped_rect;
 }
 
-void ONScripter::restoreTextBuffer(SDL_Surface *surface)
+void ONScripter::restoreTextBuffer(SDL_Surface *surface, bool sync_cursor)
 {
     text_info.fill( 0, 0, 0, 0 );
 
     char out_text[5] = { '\0','\0','\0', '\0', '\0' };
     FontInfo f_info = sentence_font;
     f_info.clear();
+    const char *text_end = current_page->text + current_page->text_count;
+    bool in_utf8_span = false;
     for ( int i=0 ; i<current_page->text_count ; i++ ){
+        if ( current_page->text[i] == OnsTextHook::kUtf8ShiftOut ){
+            in_utf8_span = true;
+            continue;
+        }
+        if ( current_page->text[i] == OnsTextHook::kUtf8ShiftIn ){
+            in_utf8_span = false;
+            continue;
+        }
         if ( current_page->text[i] == 0x0a ){
             f_info.newLine();
         }
+        else if ( in_utf8_span ){
+            memset( out_text, 0, sizeof(out_text) );
+            int leading = UTF8_N_BYTE(current_page->text[i]);
+            if (leading <= 0 || leading > 4) leading = 1;
+            if ( leading > 1 && checkLineBreak( current_page->text + i, &f_info, true, text_end ) )
+                f_info.newLine();
+            int copied = 0;
+            for ( int j = 0; j < leading && (i + j) < current_page->text_count; ++j ){
+                char b = current_page->text[i + j];
+                if (b == OnsTextHook::kUtf8ShiftIn || b == OnsTextHook::kUtf8ShiftOut) break;
+                out_text[copied++] = b;
+            }
+            if (copied > 0) {
+                i += copied - 1;
+                drawChar( out_text, &f_info, false, false, surface, &text_info, NULL, true );
+            }
+        }
         else{
+            memset( out_text, 0, sizeof(out_text) );
             out_text[0] = current_page->text[i];
 #ifndef FORCE_1BYTE_CHAR            
             if (out_text[0] == '('){
@@ -425,16 +635,20 @@ void ONScripter::restoreTextBuffer(SDL_Surface *surface)
             if (IS_TWO_BYTE(out_text[0])){
                 int additional_bytes;
                 if (coding2utf16->force_utf8) {
-                    additional_bytes = UTF8_N_BYTE(out_text[0]) - 1;
-                    for(int j=1; j<=additional_bytes; j++)
-                    out_text[j] = current_page->text[i+j];
+                    int n = UTF8_N_BYTE(out_text[0]);
+                    if (n <= 0 || n > 4) n = 1;
+                    additional_bytes = 0;
+                    for (int j = 1; j < n && (i + j) < current_page->text_count; ++j) {
+                        out_text[j] = current_page->text[i + j];
+                        additional_bytes++;
+                    }
                 }
                 else {
-                    additional_bytes = 1;
-                    out_text[1] = current_page->text[i+1];
+                    additional_bytes = (i + 1 < current_page->text_count) ? 1 : 0;
+                    if (additional_bytes) out_text[1] = current_page->text[i+1];
                 }
                 
-                if ( checkLineBreak( current_page->text+i, &f_info ) )
+                if ( checkLineBreak( current_page->text+i, &f_info, coding2utf16->force_utf8, text_end ) )
                     f_info.newLine();
                 i += additional_bytes;
             }
@@ -442,12 +656,28 @@ void ONScripter::restoreTextBuffer(SDL_Surface *surface)
                 out_text[1] = 0;
                 
                 if (i+1 != current_page->text_count &&
-                    current_page->text[i+1] != 0x0a){
+                    current_page->text[i+1] != 0x0a &&
+                    current_page->text[i+1] != OnsTextHook::kUtf8ShiftOut &&
+                    current_page->text[i+1] != OnsTextHook::kUtf8ShiftIn &&
+                    !IS_TWO_BYTE(current_page->text[i+1])){
                     out_text[1] = current_page->text[i+1];
                     i++;
                 }
             }
             drawChar( out_text, &f_info, false, false, surface, &text_info );
+        }
+    }
+
+    if (sync_cursor) {
+        if (f_info.xy[0] == sentence_font.xy[0] &&
+            f_info.xy[1] == sentence_font.xy[1]) {
+            sentence_font.line_offset_xy[0] = f_info.line_offset_xy[0];
+            sentence_font.line_offset_xy[1] = f_info.line_offset_xy[1];
+            sentence_font.old_xy[0] = f_info.old_xy[0];
+            sentence_font.old_xy[1] = f_info.old_xy[1];
+        } else {
+            sentence_font.line_offset_xy[0] = 0;
+            sentence_font.line_offset_xy[1] = 0;
         }
     }
 }
@@ -519,18 +749,26 @@ bool ONScripter::doClickEnd()
     return ret;
 }
 
-bool ONScripter::clickWait( char *out_text )
+bool ONScripter::clickWait( char *out_text, bool utf8_mode, int advance_bytes )
 {
     flush( REFRESH_NONE_MODE );
     skip_mode &= ~SKIP_TO_EOL;
 
-    if (script_h.checkClickstr(script_h.getStringBuffer() + string_buffer_offset) != 1) string_buffer_offset++;
-    string_buffer_offset++;
+    if (advance_bytes > 0) {
+        string_buffer_offset += advance_bytes;
+    } else {
+        if (script_h.checkClickstr(script_h.getStringBuffer() + string_buffer_offset) != 1) string_buffer_offset++;
+        string_buffer_offset++;
+    }
+    if (utf8_mode && script_h.getStringBuffer()[string_buffer_offset] == OnsTextHook::kUtf8ShiftIn) {
+        string_buffer_offset++;
+        text_in_utf8_span = false;
+    }
 
     if ( (skip_mode & (SKIP_NORMAL | SKIP_TO_EOP) || ctrl_pressed_status) && !textgosub_label ){
         clickstr_state = CLICK_NONE;
         if ( out_text ){
-            drawChar( out_text, &sentence_font, false, true, accumulation_surface, &text_info );
+            drawChar( out_text, &sentence_font, false, true, accumulation_surface, &text_info, NULL, utf8_mode );
         }
         else{ // called on '@'
             flush(refreshMode());
@@ -542,13 +780,14 @@ bool ONScripter::clickWait( char *out_text )
     }
     else{
         if ( out_text ){
-            drawChar( out_text, &sentence_font, true, true, accumulation_surface, &text_info );
+            drawChar( out_text, &sentence_font, true, true, accumulation_surface, &text_info, NULL, utf8_mode );
             num_chars_in_sentence++;
         }
 
-        while( (!(script_h.getEndStatus() & ScriptHandler::END_1BYTE_CHAR) &&
-                script_h.getStringBuffer()[ string_buffer_offset ] == ' ') ||
-               script_h.getStringBuffer()[ string_buffer_offset ] == '\t' ) string_buffer_offset ++;
+        while( !text_in_utf8_span &&
+               ((!(script_h.getEndStatus() & ScriptHandler::END_1BYTE_CHAR) &&
+                 script_h.getStringBuffer()[ string_buffer_offset ] == ' ') ||
+                script_h.getStringBuffer()[ string_buffer_offset ] == '\t') ) string_buffer_offset ++;
 
         if ( textgosub_label ){
             saveon_flag = false;
@@ -580,18 +819,26 @@ bool ONScripter::clickWait( char *out_text )
     return true;
 }
 
-bool ONScripter::clickNewPage( char *out_text )
+bool ONScripter::clickNewPage( char *out_text, bool utf8_mode, int advance_bytes )
 {
     if ( out_text ){
-        drawChar( out_text, &sentence_font, true, true, accumulation_surface, &text_info );
+        drawChar( out_text, &sentence_font, true, true, accumulation_surface, &text_info, NULL, utf8_mode );
         num_chars_in_sentence++;
     }
 
     flush( REFRESH_NONE_MODE );
     skip_mode &= ~SKIP_TO_EOL;
     
-    if (script_h.checkClickstr(script_h.getStringBuffer() + string_buffer_offset) != 1) string_buffer_offset++;
-    string_buffer_offset++;
+    if (advance_bytes > 0) {
+        string_buffer_offset += advance_bytes;
+    } else {
+        if (script_h.checkClickstr(script_h.getStringBuffer() + string_buffer_offset) != 1) string_buffer_offset++;
+        string_buffer_offset++;
+    }
+    if (utf8_mode && script_h.getStringBuffer()[string_buffer_offset] == OnsTextHook::kUtf8ShiftIn) {
+        string_buffer_offset++;
+        text_in_utf8_span = false;
+    }
 
     if ( (skip_mode & SKIP_NORMAL || ctrl_pressed_status) && !textgosub_label  ){
         num_chars_in_sentence = 0;
@@ -601,9 +848,10 @@ bool ONScripter::clickNewPage( char *out_text )
         if (waitEvent(0)) return false;
     }
     else{
-        while( (!(script_h.getEndStatus() & ScriptHandler::END_1BYTE_CHAR) &&
-                script_h.getStringBuffer()[ string_buffer_offset ] == ' ') ||
-               script_h.getStringBuffer()[ string_buffer_offset ] == '\t' ) string_buffer_offset ++;
+        while( !text_in_utf8_span &&
+               ((!(script_h.getEndStatus() & ScriptHandler::END_1BYTE_CHAR) &&
+                 script_h.getStringBuffer()[ string_buffer_offset ] == ' ') ||
+                script_h.getStringBuffer()[ string_buffer_offset ] == '\t') ) string_buffer_offset ++;
 
         if ( textgosub_label ){
             saveon_flag = false;
@@ -635,8 +883,7 @@ void ONScripter::startRuby(const char *buf, FontInfo &info)
 {
     ruby_struct.stage = RubyStruct::BODY;
     ruby_font = info;
-    ruby_font.ttf_font[0] = NULL;
-    ruby_font.ttf_font[1] = NULL;
+    ruby_font.invalidateFont();
     if ( ruby_struct.font_size_xy[0] != -1 )
         ruby_font.font_size_xy[0] = ruby_struct.font_size_xy[0];
     else
@@ -688,6 +935,10 @@ void ONScripter::endRuby(bool flush_flag, bool lookback_flag, SDL_Surface *surfa
 
 int ONScripter::textCommand()
 {
+    // Deterministically rewrite string_buffer at entry so WTXT host
+    // checkpoints and pretextgosub re-entries observe identical byte offsets.
+    rewriteTextBufferForHook();
+
     if (host_text_resume) {
         // The saved current page is already rendered. Resume the saved wait
         // before consuming the next character, rather than replaying this line.
@@ -697,6 +948,7 @@ int ONScripter::textCommand()
         if (string_buffer_offset < 0 ||
             string_buffer_offset > (int)strlen(script_h.getStringBuffer()))
             errorAndExit("Invalid host text checkpoint offset");
+        syncTextUtf8Span();
         if (doClickEnd()) return RET_CONTINUE;
         if (host_text_click == CLICK_NEWPAGE) newPage();
         else {
@@ -704,6 +956,7 @@ int ONScripter::textCommand()
             page_enter_status = 0;
         }
         clickstr_state = CLICK_NONE;
+        syncTextUtf8Span();
         while (processText());
         return RET_CONTINUE;
     }
@@ -726,26 +979,38 @@ int ONScripter::textCommand()
 
     int start_offset = string_buffer_offset;
     int end_offset = start_offset;
+    bool tag_in_utf8 = false;
     while (tag_flag && buf[string_buffer_offset]){
-        if (zenkakko_flag && 
+        if (buf[string_buffer_offset] == OnsTextHook::kUtf8ShiftOut) {
+            tag_in_utf8 = true;
+            string_buffer_offset++;
+        }
+        else if (buf[string_buffer_offset] == OnsTextHook::kUtf8ShiftIn) {
+            tag_in_utf8 = false;
+            string_buffer_offset++;
+        }
+        else if (!tag_in_utf8 && zenkakko_flag && 
             buf[string_buffer_offset  ] == coding2utf16->bracket[2] && 
             buf[string_buffer_offset+1] == coding2utf16->bracket[3]){
             end_offset = string_buffer_offset;
             string_buffer_offset += 2;
             break;
         }
-        else if (buf[string_buffer_offset] == ']'){
+        else if (!tag_in_utf8 && buf[string_buffer_offset] == ']'){
             end_offset = string_buffer_offset;
             string_buffer_offset++;
             break;
         }
         else {
-            if (coding2utf16->force_utf8) {
-                string_buffer_offset += UTF8_N_BYTE(buf[string_buffer_offset]);
+            if (tag_in_utf8 || coding2utf16->force_utf8) {
+                int n = UTF8_N_BYTE(buf[string_buffer_offset]);
+                if (n <= 0 || n > 4) n = 1;
+                for (int k = 0; k < n && buf[string_buffer_offset]; ++k)
+                    string_buffer_offset++;
             }
             else {
-                if (IS_TWO_BYTE(buf[string_buffer_offset]))
-                string_buffer_offset += 2;
+                if (IS_TWO_BYTE(buf[string_buffer_offset]) && buf[string_buffer_offset+1])
+                    string_buffer_offset += 2;
                 else
                     string_buffer_offset++;
             }
@@ -787,44 +1052,110 @@ int ONScripter::textCommand()
         processEOT();
     }
     else
-#endif    
-    while(processText());
+#endif
+    {
+        syncTextUtf8Span();
+        while(processText());
+    }
 
     return RET_CONTINUE;
 }
 
-bool ONScripter::checkLineBreak(const char *buf, FontInfo *fi)
+static int kinsokuCharBytes(const char *p, const char *end, bool in_utf8)
 {
-    if (!is_kinsoku) return false;
-    
-    // check start kinsoku
-    if (isStartKinsoku( buf+2 ) ||
-        (buf[2]=='_' && isStartKinsoku( buf+3 ))){
-        const char *buf2 = buf;
-        if (buf2[2] == '_') buf2++;
-        int i = 2;
-        while (!fi->isEndOfLine(i)){
-            if      ( buf2[i+2] == 0x0a || buf2[i+2] == 0 ) break;
-            else if ( !IS_TWO_BYTE( buf2[i+2] ) ) buf2++;
-            else if ( isStartKinsoku( buf2+i+2 ) ) i += 2;
-            else break;
+    if (!p || (end && p >= end) || *p == '\0' || *p == 0x0a) return 0;
+    if (in_utf8 || (coding2utf16 && coding2utf16->force_utf8)) {
+        int n = UTF8_N_BYTE(*p);
+        if (n <= 0 || n > 4) n = 1;
+        for (int k = 1; k < n; ++k) {
+            if ((end && p + k >= end) || p[k] == '\0' ||
+                p[k] == OnsTextHook::kUtf8ShiftOut ||
+                p[k] == OnsTextHook::kUtf8ShiftIn) {
+                return k;
+            }
         }
-
-        if (fi->isEndOfLine(i)) return true;
+        return n;
     }
-        
-    // check end kinsoku
-    if (isEndKinsoku( buf )){
-        const char *buf2 = buf;
-        int i = 2;
-        while (!fi->isEndOfLine(i)){
-            if      ( buf2[i+2] == 0x0a || buf2[i+2] == 0 ) break;
-            else if ( !IS_TWO_BYTE( buf2[i+2] ) ) buf2++;
-            else if ( isEndKinsoku( buf2+i ) ) i += 2;
-            else break;
-        }
+    if (IS_TWO_BYTE(*p)) {
+        return ((!end || p + 1 < end) && p[1] != '\0') ? 2 : 1;
+    }
+    return 1;
+}
 
-        if (fi->isEndOfLine(i)) return true;
+static const char *skipShiftMarkers(const char *p, const char *end, bool &in_utf8)
+{
+    while (p && (!end || p < end)) {
+        if (*p == OnsTextHook::kUtf8ShiftOut) {
+            in_utf8 = true;
+            ++p;
+        } else if (*p == OnsTextHook::kUtf8ShiftIn) {
+            in_utf8 = false;
+            ++p;
+        } else {
+            break;
+        }
+    }
+    return p;
+}
+
+bool ONScripter::checkLineBreak(const char *buf, FontInfo *fi, bool utf8_mode, const char *end)
+{
+    if (!is_kinsoku || !buf) return false;
+
+    bool cur_u = utf8_mode || coding2utf16->force_utf8;
+    int cur_bytes = kinsokuCharBytes(buf, end, cur_u);
+    if (cur_bytes <= 0) return false;
+
+    bool next_u = cur_u;
+    const char *next = skipShiftMarkers(buf + cur_bytes, end, next_u);
+
+    // check start kinsoku
+    bool probe_u = next_u;
+    const char *probe = next;
+    if (!probe_u && (!end || probe < end) && *probe == '_') {
+        probe = skipShiftMarkers(probe + 1, end, probe_u);
+    }
+    if (isStartKinsoku(probe, probe_u, end)) {
+        int first_len = kinsokuCharBytes(probe, end, probe_u);
+        probe = skipShiftMarkers(probe + first_len, end, probe_u);
+        int cols = 2;
+        while (!fi->isEndOfLine(cols)) {
+            probe = skipShiftMarkers(probe, end, probe_u);
+            if ((end && probe >= end) || *probe == 0x0a || *probe == '\0') break;
+            int n = kinsokuCharBytes(probe, end, probe_u);
+            if (n <= 0) break;
+            if (!probe_u && !IS_TWO_BYTE(*probe)) {
+                probe += n;
+            } else if (isStartKinsoku(probe, probe_u, end)) {
+                cols += 2;
+                probe += n;
+            } else {
+                break;
+            }
+        }
+        if (fi->isEndOfLine(cols)) return true;
+    }
+
+    // check end kinsoku
+    if (isEndKinsoku(buf, cur_u, end)) {
+        int cols = 2;
+        probe = next;
+        probe_u = next_u;
+        while (!fi->isEndOfLine(cols)) {
+            probe = skipShiftMarkers(probe, end, probe_u);
+            if ((end && probe >= end) || *probe == 0x0a || *probe == '\0') break;
+            int n = kinsokuCharBytes(probe, end, probe_u);
+            if (n <= 0) break;
+            if (!probe_u && !IS_TWO_BYTE(*probe)) {
+                probe += n;
+            } else if (isEndKinsoku(probe, probe_u, end)) {
+                cols += 2;
+                probe += n;
+            } else {
+                break;
+            }
+        }
+        if (fi->isEndOfLine(cols)) return true;
     }
 
     return false;
@@ -853,25 +1184,92 @@ bool ONScripter::processText()
 
     //utils::printInfo("*** textCommand %d (%d,%d)\n", string_buffer_offset, sentence_font.xy[0], sentence_font.xy[1]);
 
-    while( (!(script_h.getEndStatus() & ScriptHandler::END_1BYTE_CHAR) &&
-            script_h.getStringBuffer()[ string_buffer_offset ] == ' ') ||
-           script_h.getStringBuffer()[ string_buffer_offset ] == '\t' ) string_buffer_offset ++;
+    while( !text_in_utf8_span &&
+           ((!(script_h.getEndStatus() & ScriptHandler::END_1BYTE_CHAR) &&
+             script_h.getStringBuffer()[ string_buffer_offset ] == ' ') ||
+            script_h.getStringBuffer()[ string_buffer_offset ] == '\t') ) string_buffer_offset ++;
 
     if (script_h.getStringBuffer()[string_buffer_offset] == 0x00){
+        text_in_utf8_span = false;
         processEOT();
         return false;
+    }
+
+    char ch = script_h.getStringBuffer()[string_buffer_offset];
+    if ( ch == OnsTextHook::kUtf8ShiftOut ){
+        text_in_utf8_span = true;
+        string_buffer_offset++;
+        return true;
+    }
+    if ( ch == OnsTextHook::kUtf8ShiftIn ){
+        text_in_utf8_span = false;
+        string_buffer_offset++;
+        return true;
     }
 
     line_enter_status = 2;
     if (pagetag_flag) page_enter_status = 1;
 
     new_line_skip_flag = false;
-    
-    char ch = script_h.getStringBuffer()[string_buffer_offset];
-    if ( IS_TWO_BYTE(ch) ){ // Shift jis
+
+    if ( text_in_utf8_span ){
+        const char *sbuf = script_h.getStringBuffer() + string_buffer_offset;
+        int nbytes = UTF8_N_BYTE(ch);
+        if (nbytes <= 0 || nbytes > 4) nbytes = 1;
+        int actual_bytes = 0;
+        for (int j = 0; j < nbytes; ++j) {
+            char b = sbuf[j];
+            if (b == '\0' || b == OnsTextHook::kUtf8ShiftIn || b == OnsTextHook::kUtf8ShiftOut) break;
+            out_text[actual_bytes++] = b;
+        }
+        if (actual_bytes <= 0) {
+            string_buffer_offset++;
+            return true;
+        }
+
+        if (actual_bytes > 1) {
+            if ( checkLineBreak( sbuf, &sentence_font, true ) ){
+                sentence_font.newLine();
+                for (int i=0 ; i<indent_offset ; i++){
+                    current_page->add(0x81);
+                    current_page->add(0x40);
+                    sentence_font.advanceCharInHankaku(2);
+                }
+            }
+        }
+
+        int click_len = script_h.checkClickstrUtf8(sbuf);
+        if (click_len > 0) {
+            if (sentence_font.getRemainingLine() <= clickstr_line)
+                return clickNewPage( out_text, true, actual_bytes );
+            else
+                return clickWait( out_text, true, actual_bytes );
+        }
+        else {
+            clickstr_state = CLICK_NONE;
+        }
+
+        int wait_time = sentence_font.wait_time == -1 ? default_text_speed[text_speed_no] : sentence_font.wait_time;
+        if ( skip_mode || ctrl_pressed_status || wait_time == 0 ){
+            drawChar( out_text, &sentence_font, false, true, accumulation_surface, &text_info, NULL, true );
+        }
+        else {
+            drawChar( out_text, &sentence_font, true, true, accumulation_surface, &text_info, NULL, true );
+
+            event_mode = WAIT_TIMER_MODE | WAIT_INPUT_MODE;
+            waitEvent( wait_time );
+        }
+
+        num_chars_in_sentence++;
+        string_buffer_offset += actual_bytes;
+
+        return true;
+    }
+
+    if ( IS_TWO_BYTE(ch) ){ // Shift jis / GBK / force_utf8
         /* ---------------------------------------- */
         /* Kinsoku process */
-        if ( checkLineBreak( script_h.getStringBuffer() + string_buffer_offset, &sentence_font ) ){
+        if ( checkLineBreak( script_h.getStringBuffer() + string_buffer_offset, &sentence_font, coding2utf16->force_utf8 ) ){
             sentence_font.newLine();
             for (int i=0 ; i<indent_offset ; i++){
                 current_page->add(0x81);
@@ -879,23 +1277,30 @@ bool ONScripter::processText()
                 sentence_font.advanceCharInHankaku(2);
             }
         }
-        
 
-        if(coding2utf16->force_utf8) {
-            for(int j=0; j<UTF8_N_BYTE(ch); j++) {
-                out_text[j] = script_h.getStringBuffer()[string_buffer_offset+j];
+        int char_bytes = 2;
+        if (coding2utf16->force_utf8) {
+            int n = UTF8_N_BYTE(ch);
+            if (n <= 0 || n > 4) n = 1;
+            char_bytes = 0;
+            for (int j = 0; j < n && script_h.getStringBuffer()[string_buffer_offset + j] != '\0'; ++j) {
+                out_text[char_bytes++] = script_h.getStringBuffer()[string_buffer_offset + j];
             }
+            if (char_bytes <= 0) char_bytes = 1;
         }
         else {
             out_text[0] = script_h.getStringBuffer()[string_buffer_offset];
             out_text[1] = script_h.getStringBuffer()[string_buffer_offset+1];
         }
 
-        if (script_h.checkClickstr(&script_h.getStringBuffer()[string_buffer_offset]) > 0){
+        int click_len = coding2utf16->force_utf8
+            ? script_h.checkClickstrUtf8(&script_h.getStringBuffer()[string_buffer_offset])
+            : script_h.checkClickstr(&script_h.getStringBuffer()[string_buffer_offset]);
+        if (click_len > 0){
             if (sentence_font.getRemainingLine() <= clickstr_line)
-                return clickNewPage( out_text );
+                return clickNewPage( out_text, coding2utf16->force_utf8, coding2utf16->force_utf8 ? char_bytes : 0 );
             else
-                return clickWait( out_text );
+                return clickWait( out_text, coding2utf16->force_utf8, coding2utf16->force_utf8 ? char_bytes : 0 );
         }
         else{
             clickstr_state = CLICK_NONE;
@@ -913,12 +1318,7 @@ bool ONScripter::processText()
         }
         
         num_chars_in_sentence++;
-        if(coding2utf16->force_utf8) {
-            string_buffer_offset += UTF8_N_BYTE(ch);
-        }
-        else {
-            string_buffer_offset += 2;
-        }
+        string_buffer_offset += char_bytes;
 
         return true;
     }
@@ -931,15 +1331,18 @@ bool ONScripter::processText()
     else if ( ch == '_' ){ // Ignore an immediate click wait
         string_buffer_offset++;
 
-        int matched_len = script_h.checkClickstr(script_h.getStringBuffer() + string_buffer_offset, true);
+        int matched_len = coding2utf16->force_utf8
+            ? script_h.checkClickstrUtf8(script_h.getStringBuffer() + string_buffer_offset, true)
+            : script_h.checkClickstr(script_h.getStringBuffer() + string_buffer_offset, true);
         if (matched_len > 0){
             out_text[0] = script_h.getStringBuffer()[string_buffer_offset];
             if (out_text[0] != '@' && out_text[0] != '\\'){
-                if (matched_len == 2)
-                    out_text[1] = script_h.getStringBuffer()[string_buffer_offset+1];
+                int copy_len = matched_len < 4 ? matched_len : 4;
+                for (int k = 1; k < copy_len; ++k)
+                    out_text[k] = script_h.getStringBuffer()[string_buffer_offset + k];
                 bool flush_flag = true;
                 if ( skip_mode || ctrl_pressed_status ) flush_flag = false;
-                drawChar( out_text, &sentence_font, flush_flag, true, accumulation_surface, &text_info );
+                drawChar( out_text, &sentence_font, flush_flag, true, accumulation_surface, &text_info, NULL, coding2utf16->force_utf8 );
             }
             string_buffer_offset += matched_len;
         }
@@ -1095,9 +1498,14 @@ bool ONScripter::processText()
         bool flush_flag = true;
         if ( skip_mode || ctrl_pressed_status )
             flush_flag = false;
-        if ( script_h.getStringBuffer()[ string_buffer_offset + 1 ] &&
-             !(script_h.getEndStatus() & ScriptHandler::END_1BYTE_CHAR)){
-            out_text[1] = script_h.getStringBuffer()[ string_buffer_offset + 1 ];
+        char next_ch = script_h.getStringBuffer()[ string_buffer_offset + 1 ];
+        bool pair_next = next_ch != '\0' &&
+                         next_ch != OnsTextHook::kUtf8ShiftOut &&
+                         next_ch != OnsTextHook::kUtf8ShiftIn &&
+                         !IS_TWO_BYTE(next_ch) &&
+                         !(script_h.getEndStatus() & ScriptHandler::END_1BYTE_CHAR);
+        if ( pair_next ){
+            out_text[1] = next_ch;
             drawChar( out_text, &sentence_font, flush_flag, true, accumulation_surface, &text_info );
             num_chars_in_sentence++;
         }
@@ -1112,8 +1520,7 @@ bool ONScripter::processText()
             waitEvent( wait_time );
         }
 
-        if ( script_h.getStringBuffer()[ string_buffer_offset + 1 ] &&
-             !(script_h.getEndStatus() & ScriptHandler::END_1BYTE_CHAR))
+        if ( pair_next )
             string_buffer_offset++;
         string_buffer_offset++;
 

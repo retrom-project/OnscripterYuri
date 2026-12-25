@@ -24,7 +24,7 @@ void ONScripter::applyPendingFont()
 {
     if (compatibility.pending_font.empty()) return;
     sentence_font.font_path = compatibility.pending_font;
-    sentence_font.ttf_font[0] = sentence_font.ttf_font[1] = NULL;
+    sentence_font.invalidateFont();
     compatibility.pending_font.clear();
 }
 
@@ -97,5 +97,5 @@ void ONScripter::configureCompatibilityFont(AnimationInfo *anim, FontInfo &info)
             compatibility.sprite_fonts[id] = saved;
         }
     }
-    info.ttf_font[0] = info.ttf_font[1] = NULL;
+    info.invalidateFont();
 }

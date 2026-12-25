@@ -138,7 +138,7 @@ bool ONScripter::restoreCompatibilityState(const std::string &bytes)
     if (!r.complete()) return false;
     compatibility = next;
     sentence_font.font_path = face;
-    sentence_font.ttf_font[0] = sentence_font.ttf_font[1] = NULL;
+    sentence_font.invalidateFont();
     voice_volume = voice; se_volume = se; music_volume = music;
     volume_on_flag = volume; cdaudio_on_flag = cd; text_speed_no = speed;
     updateCompatibilityMenu();

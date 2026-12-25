@@ -659,8 +659,7 @@ int ONScripter::sevolCommand()
 
 void ONScripter::setwindowCore()
 {
-    sentence_font.ttf_font[0] = NULL;
-    sentence_font.ttf_font[1] = NULL;
+    sentence_font.invalidateFont();
     sentence_font.top_xy[0] = script_h.readInt();
     sentence_font.top_xy[1] = script_h.readInt();
     sentence_font.num_xy[0] = script_h.readInt();
@@ -805,6 +804,9 @@ int ONScripter::selectCommand()
     int xy[2];
     xy[0] = sentence_font.xy[0];
     xy[1] = sentence_font.xy[1];
+    int line_offset_xy[2];
+    line_offset_xy[0] = sentence_font.line_offset_xy[0];
+    line_offset_xy[1] = sentence_font.line_offset_xy[1];
 
     if ( selectvoice_file_name[SELECTVOICE_OPEN] )
         playSound(selectvoice_file_name[SELECTVOICE_OPEN],
@@ -822,7 +824,12 @@ int ONScripter::selectCommand()
 
             // Text part
             SelectLink *slink = new SelectLink();
-            setStr( &slink->text, buf );
+            std::string translated_choice;
+            if (translatePlainTextForScript(buf, translated_choice, false)) {
+                setStr( &slink->text, translated_choice.c_str() );
+            } else {
+                setStr( &slink->text, buf );
+            }
             //utils::printInfo("Select text %s\n", slink->text);
 
             // Label part
@@ -895,6 +902,8 @@ int ONScripter::selectCommand()
     automode_flag = false;
     sentence_font.xy[0] = xy[0];
     sentence_font.xy[1] = xy[1];
+    sentence_font.line_offset_xy[0] = line_offset_xy[0];
+    sentence_font.line_offset_xy[1] = line_offset_xy[1];
 
     flush( refreshMode() );
         
@@ -1925,7 +1934,7 @@ int ONScripter::loadGame(int no, bool host_checkpoint)
         if (host_checkpoint) {
             text_on_flag = true;
             host_text_resume = host_saved_wait_kind == 1;
-            restoreTextBuffer(accumulation_surface);
+            restoreTextBuffer(accumulation_surface, true);
             dirty_rect.fill(screen_width, screen_height);
             flush(refreshMode());
         }
@@ -2592,16 +2601,34 @@ int ONScripter::getlogCommand()
             char *p = page->text;
             char *p2 = buf = new char[page->text_count];
             count = 0;
+            bool in_utf8_span = false;
             for (int i=0 ; i<page->text_count ; i++){
-                if (coding2utf16->force_utf8) {
-                    int leading = UTF8_N_BYTE(*p);
-                    for(int j=0; i < leading; j++) {
-                        p2[count++] = *p++;
+                if (*p == OnsTextHook::kUtf8ShiftOut) {
+                    in_utf8_span = true;
+                    p2[count++] = *p++;
+                }
+                else if (*p == OnsTextHook::kUtf8ShiftIn) {
+                    in_utf8_span = false;
+                    p2[count++] = *p++;
+                }
+                else if (in_utf8_span || coding2utf16->force_utf8) {
+                    if (*p == 0x0a) {
+                        p++;
                     }
-                    i++;
+                    else {
+                        int leading = UTF8_N_BYTE(*p);
+                        if (leading <= 0 || leading > 4) leading = 1;
+                        int copied = 0;
+                        for (int j = 0; j < leading && (i + j) < page->text_count; ++j) {
+                            if (p[0] == OnsTextHook::kUtf8ShiftIn || p[0] == OnsTextHook::kUtf8ShiftOut) break;
+                            p2[count++] = *p++;
+                            copied++;
+                        }
+                        if (copied > 1) i += copied - 1;
+                    }
                 }
                 else {
-                    if (IS_TWO_BYTE(*p)){
+                    if (IS_TWO_BYTE(*p) && i + 1 < page->text_count){
                         p2[count++] = *p++;
                         p2[count++] = *p++;
                         i++;
@@ -3287,7 +3314,7 @@ int ONScripter::cselbtnCommand()
     if ( link == NULL || link->text == NULL || *link->text == '\0' )
         return RET_CONTINUE;
 
-    csel_info.setLineArea( strlen(link->text)/2+1 );
+    csel_info.setLineArea( strlen(link->text)+1 );
     csel_info.clear();
     ButtonLink *button = getSelectableSentence( link->text, &csel_info );
     root_button_link.insert( button );
@@ -3296,6 +3323,11 @@ int ONScripter::cselbtnCommand()
 
     sentence_font.ttf_font[0] = csel_info.ttf_font[0];
     sentence_font.ttf_font[1] = csel_info.ttf_font[1];
+    sentence_font.ttf_fallback[0] = csel_info.ttf_fallback[0];
+    sentence_font.ttf_fallback[1] = csel_info.ttf_fallback[1];
+    sentence_font.fallback_font_path = csel_info.fallback_font_path;
+    sentence_font.fallback_font_size = csel_info.fallback_font_size;
+    sentence_font.fallback_attempted = csel_info.fallback_attempted;
 
     return RET_CONTINUE;
 }

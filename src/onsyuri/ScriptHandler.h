@@ -29,7 +29,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <vector>
 #include "BaseReader.h"
+
+#ifndef STRING_BUFFER_LENGTH
+#define STRING_BUFFER_LENGTH 4096
+#endif
 
 #define IS_TWO_BYTE(x) \
         ( ((unsigned char)(x) > (unsigned char)0x80) && ((unsigned char)(x) !=(unsigned char) 0xff) )
@@ -172,6 +178,7 @@ public:
 
     void setClickstr( const char *list );
     int  checkClickstr(const char *buf, bool recursive_flag=false);
+    int  checkClickstrUtf8(const char *buf, bool recursive_flag=false);
 
     void setInt( VariableInfo *var_info, int val, int offset=0 );
     void setNumVariable( int no, int val );
@@ -355,6 +362,7 @@ private:
     int  end_status;
     bool linepage_flag;
     char *clickstr_list;
+    std::vector<uint16_t> clickstr_utf16;
     bool english_mode;
 
     char *current_script;

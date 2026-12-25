@@ -42,9 +42,9 @@ databases, review workflows, credentials, and private game content.
 - Existing `rpg-runtime-*` tags are immutable historical records. Never create
   another tag in that retired namespace.
 - Tags are annotated and immutable. The tag workflow is the only supported way
-  to build and publish `onsyuri.js`, `onsyuri.wasm`, `COPYING`, and
-  `rpg-runtime-release.json`; never publish aliases such as `latest` or
-  `stable`.
+  to build and publish `onsyuri.js`, `onsyuri.wasm`, `cjk-font.otf`,
+  `FONT-OFL.txt`, `COPYING`, and `rpg-runtime-release.json`; never publish
+  aliases such as `latest` or `stable`.
 - Repository, tag, tag commit, asset filename, and adapter ABI define release
   identity. Observed SHA-256 values are cache-integrity diagnostics only.
 

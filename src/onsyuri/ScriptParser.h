@@ -28,8 +28,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <math.h>
 #include <time.h>
+#include <vector>
 
 #include "ScriptHandler.h"
 #include "NsaReader.h"
@@ -400,11 +402,13 @@ protected:
     struct Kinsoku {
         char chr[2];
     } *start_kinsoku, *end_kinsoku;
+    std::vector<uint16_t> start_kinsoku_utf16, end_kinsoku_utf16;
     bool is_kinsoku;
     int num_start_kinsoku, num_end_kinsoku;
     void setKinsoku(const char *start_chrs, const char *end_chrs, bool add);
-    bool isStartKinsoku(const char *str);
-    bool isEndKinsoku(const char *str);
+    void rebuildDefaultKinsoku();
+    bool isStartKinsoku(const char *str, bool utf8_mode = false, const char *end = NULL);
+    bool isEndKinsoku(const char *str, bool utf8_mode = false, const char *end = NULL);
     
     /* ---------------------------------------- */
     /* Sound related variables */

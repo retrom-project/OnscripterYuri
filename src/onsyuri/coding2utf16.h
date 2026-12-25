@@ -49,6 +49,7 @@ public:
   virtual void init() = 0;
   virtual uint16_t conv2UTF16(uint16_t) const = 0;
   virtual uint16_t convUTF162Coding(uint16_t) const = 0;
+  virtual bool isHalfwidthKatakana(unsigned char) const { return false; }
   int convUTF16ToUTF8(unsigned char*,uint16_t) const;
   unsigned short convUTF8ToUTF16(const char**);
   virtual ~Coding2UTF16() {};

@@ -52,5 +52,7 @@ jobs:
             --title "ONScripterYuri Web $GITHUB_REF_NAME" --generate-notes \
             "$RUNNER_TEMP/rpg-runtime-output/onsyuri.js" \
             "$RUNNER_TEMP/rpg-runtime-output/onsyuri.wasm" \
+            "$RUNNER_TEMP/rpg-runtime-output/cjk-font.otf" \
+            "$RUNNER_TEMP/rpg-runtime-output/FONT-OFL.txt" \
             "$RUNNER_TEMP/rpg-runtime-output/COPYING" \
             "$RUNNER_TEMP/rpg-runtime-output/rpg-runtime-release.json"

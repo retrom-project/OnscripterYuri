@@ -44,8 +44,14 @@ public:
     static char *cache_font_file;
     static void *font_cache;
     static int font_cache_size;
+    static std::string cjk_font_path;
+    static bool cjk_font_priority;
     void *ttf_font[2]; // 0...normal rendering, 1...outline rendering
+    void *ttf_fallback[2]; // secondary fallback font (0...normal, 1...outline)
     std::string font_path;
+    std::string fallback_font_path;
+    int fallback_font_size;
+    bool fallback_attempted;
     uchar3 color;
     uchar3 on_color, off_color, nofile_color;
     int font_size_xy[2];
@@ -61,12 +67,14 @@ public:
     bool is_newline_accepted;
     uchar3  window_color;
 
-    int line_offset_xy[2]; // ruby offset for each line
+    int line_offset_xy[2]; // ruby and proportional advance offset for each line
     bool rubyon_flag;
     int tateyoko_mode;
 
     FontInfo();
     void reset();
+    void invalidateFont();
+    bool ensureFallbackFont();
     void *openFont( char *font_file, int ratio1, int ratio2 );
     void setTateyokoMode( int tateyoko_mode );
     int getTateyokoMode();
@@ -80,12 +88,17 @@ public:
     void setLineArea(int num);
 
     bool isEndOfLine(int margin=0);
+    bool willOverflowLine(int advance_px);
     bool isLineEmpty();
     void advanceCharInHankaku(int offest);
+    void advanceChar(int hankaku_step, int target_step_px);
+    void computeCharAdvance(unsigned short unicode, bool is_single_byte, int logical_glyph_w, int &hankaku_step, int &target_step_px) const;
+    static int calcScaledGlyphWidth(int minx, int maxx, int advanced);
+    static int scaleGlyphWidthToLogical(int glyph_w_scaled, int ratio1, int ratio2);
     void addLineOffset(int margin);
     void setRubyOnFlag(bool flag);
 
-    SDL_Rect calcUpdatedArea(int start_xy[2], int ratio1, int ratio2);
+    SDL_Rect calcUpdatedArea(int start_xy[2], int ratio1, int ratio2, const int start_offset_xy[2]=NULL);
     void addShadeArea(SDL_Rect &rect, int dx, int dy, int dw, int dh);
     int initRuby(FontInfo &body_info, int body_count, int ruby_count);
 };
