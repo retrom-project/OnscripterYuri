@@ -24,6 +24,8 @@ jobs:
         run: python3 .github/rpg-runtime/verify-source.py
       - name: Verify host TextHook and FontInfo C++11 unit tests
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsdl2-dev libsdl2-ttf-dev pkg-config
           g++ -std=c++11 -Wall -Wextra -Werror \
             -I src/onsyuri \
             src/onsyuri/ons_text_hook.cpp \
@@ -38,6 +40,13 @@ jobs:
             -I src/onsyuri \
             src/onsyuri/FontInfo.cpp \
             tests/font_info_layout_test.cpp \
+            -o "$RUNNER_TEMP/font_info_layout_test_stub"
+          "$RUNNER_TEMP/font_info_layout_test_stub"
+          g++ -std=c++11 -Wall -Wextra -Werror \
+            -I src/onsyuri \
+            src/onsyuri/FontInfo.cpp \
+            tests/font_info_layout_test.cpp \
+            $(pkg-config --cflags --libs sdl2 SDL2_ttf) \
             -o "$RUNNER_TEMP/font_info_layout_test"
           "$RUNNER_TEMP/font_info_layout_test"
       - name: Build Web assets

@@ -3,6 +3,8 @@
 
 #include <stdio.h>
 
+typedef unsigned short Uint16;
+typedef unsigned int Uint32;
 typedef enum { SDL_FALSE = 0, SDL_TRUE = 1 } SDL_bool;
 
 typedef struct SDL_Rect {

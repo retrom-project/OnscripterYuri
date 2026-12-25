@@ -24,6 +24,7 @@
 
 #include "FontInfo.h"
 #include "Utils.h"
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -41,11 +42,36 @@
 extern int psp_power_resume_number;
 #endif
 
+static constexpr uint32_t kScCoverageProbe[] = {
+    0x8FD9, /* 这 */ 0x4EEC, /* 们 */ 0x8BF4, /* 说 */ 0x6CA1, /* 没 */
+    0x5BF9, /* 对 */ 0x8BA9, /* 让 */ 0x8FD8, /* 还 */ 0x8FDB, /* 进 */
+    0x7ED9, /* 给 */ 0x8FC7, /* 过 */ 0x4F1A, /* 会 */ 0x6765, /* 来 */
+    0x7740, /* 着 */ 0x91CC, /* 里 */ 0x4E48, /* 么 */ 0x4E3A, /* 为 */
+    0x79CD, /* 种 */ 0x6837, /* 样 */ 0x70B9, /* 点 */ 0x5934, /* 头 */
+    0x9CB7, /* 鲷 */ 0x908B, /* 邋 */ 0x9062, /* 遢 */ 0x9AA4, /* 骤 */
+};
+
+static bool fontGlyphIsProvided(TTF_Font *font, uint32_t cp)
+{
+    if (!font) return false;
+#if defined(SDL_TTF_VERSION_ATLEAST)
+#if SDL_TTF_VERSION_ATLEAST(2, 0, 18)
+    return TTF_GlyphIsProvided32(font, static_cast<Uint32>(cp)) != 0;
+#else
+    return TTF_GlyphIsProvided(font, static_cast<Uint16>(cp)) != 0;
+#endif
+#else
+    return TTF_GlyphIsProvided(font, static_cast<Uint16>(cp)) != 0;
+#endif
+}
+
 static struct FontContainer{
     FontContainer *next;
     int size;
     std::string path;
     TTF_Font *font[2];
+    bool sc_coverage_probed;
+    bool sc_coverage_ok;
 #if defined(PSP)
     SDL_RWops *rw_ops;
     int power_resume_number;
@@ -56,12 +82,30 @@ static struct FontContainer{
         size = 0;
         next = NULL;
         font[0] = font[1] = NULL;
+        sc_coverage_probed = false;
+        sc_coverage_ok = false;
 #if defined(PSP)
         rw_ops = NULL;
         power_resume_number = 0;
 #endif
     };
 } root_font_container;
+
+static bool fontContainerCoversSimplifiedChinese(FontContainer *fc)
+{
+    if (!fc || !fc->font[0]) return false;
+    if (fc->sc_coverage_probed) return fc->sc_coverage_ok;
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(kScCoverageProbe) / sizeof(kScCoverageProbe[0]); ++i) {
+        if (!fontGlyphIsProvided(fc->font[0], kScCoverageProbe[i])) {
+            ok = false;
+            break;
+        }
+    }
+    fc->sc_coverage_ok = ok;
+    fc->sc_coverage_probed = true;
+    return ok;
+}
 
 char *FontInfo::cache_font_file = NULL;
 void *FontInfo::font_cache = NULL;
@@ -213,7 +257,20 @@ void *FontInfo::openFont( char *font_file, int ratio1, int ratio2 )
     if (font_size <= 0) return NULL;
     fallback_font_size = font_size;
 
+    FontContainer *requested_fc = NULL;
     if (cjk_font_priority && !cjk_font_path.empty()) {
+        if (!requested_path.empty() && requested_path != cjk_font_path) {
+            requested_fc = openOrGetFontContainer(requested_path, font_size);
+            if (requested_fc && requested_fc->font[0] &&
+                fontContainerCoversSimplifiedChinese(requested_fc)) {
+                ttf_font[0] = (void*)requested_fc->font[0];
+                ttf_font[1] = (void*)requested_fc->font[1];
+                fallback_font_path = cjk_font_path;
+                ensureFallbackFont();
+                return requested_fc->font;
+            }
+        }
+
         FontContainer *cjk_fc = openOrGetFontContainer(cjk_font_path, font_size);
         if (cjk_fc && cjk_fc->font[0]) {
             ttf_font[0] = (void*)cjk_fc->font[0];
@@ -226,7 +283,9 @@ void *FontInfo::openFont( char *font_file, int ratio1, int ratio2 )
     }
 
     if (!requested_path.empty()) {
-        FontContainer *primary_fc = openOrGetFontContainer(requested_path, font_size);
+        FontContainer *primary_fc = requested_fc
+            ? requested_fc
+            : openOrGetFontContainer(requested_path, font_size);
         if (primary_fc && primary_fc->font[0]) {
             ttf_font[0] = (void*)primary_fc->font[0];
             ttf_font[1] = (void*)primary_fc->font[1];
