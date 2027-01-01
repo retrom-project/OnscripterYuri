@@ -191,7 +191,7 @@ void ONScripter::flushEventSub( SDL_Event &event )
             compatibility.fade_gain = 0.0;
             applyMusicVolume();
         }
-        Uint32 tmp = SDL_GetTicks() - mp3fade_start;
+        Uint32 tmp = onsGetTicks() - mp3fade_start;
         if ( tmp < cur_fade_duration ) {
             tmp = cur_fade_duration - tmp;
             tmp *= music_volume;
@@ -221,7 +221,7 @@ void ONScripter::flushEventSub( SDL_Event &event )
             compatibility.fade_gain = 1.0;
             applyMusicVolume();
         }
-        Uint32 tmp = SDL_GetTicks() - mp3fade_start;
+        Uint32 tmp = onsGetTicks() - mp3fade_start;
         if ( tmp < cur_fade_duration ) {
             tmp *= music_volume;
             tmp /= cur_fade_duration;
@@ -304,7 +304,7 @@ void ONScripter::waitEventSub(int count)
 
 bool ONScripter::waitEvent( int count )
 {
-    if (count > 0) count += SDL_GetTicks();
+    if (count > 0) count += onsGetTicks();
     
     while(1){
         waitEventSub( count );
@@ -403,7 +403,7 @@ bool ONScripter::mousePressEvent( SDL_MouseButtonEvent *event )
     if(event->button == SDL_BUTTON_LEFT && event->type == SDL_MOUSEBUTTONUP)
     {
         // utils::printInfo("## mousePressEvent %u %u\n", event->timestamp, g_lastpress_time);
-        if(event->timestamp - g_lastpress_time >= LONG_CLICK_TIME)
+        if(onsGetTicks() - g_lastpress_time >= LONG_CLICK_TIME)
         {
             // utils::printInfo("## longpress_flag");
             longpress_flag = true;
@@ -1128,7 +1128,7 @@ bool ONScripter::keyPressEvent( SDL_KeyboardEvent *event )
 
 void ONScripter::timerEvent(bool init_flag)
 {
-    int current_time = SDL_GetTicks();
+    int current_time = onsGetTicks();
     int remaining_time = next_time;
     if (next_time > 0){
         remaining_time -= current_time;
@@ -1250,7 +1250,7 @@ void ONScripter::runEventLoop()
             break;
         case SDL_FINGERDOWN:
         {
-            g_lastpress_time = event.button.timestamp; // fix long press on touch
+            g_lastpress_time = onsGetTicks(); // fix long press on touch
             convTouchKey(event.tfinger);
             tmp_event.motion.x = (device_width * event.tfinger.x - render_view_rect.x) * screen_scale_ratio1;
             tmp_event.motion.y = (device_height * event.tfinger.y - render_view_rect.y) * screen_scale_ratio2;
@@ -1317,7 +1317,7 @@ void ONScripter::runEventLoop()
             
           case SDL_MOUSEBUTTONDOWN:
             if(event.button.button == SDL_BUTTON_LEFT) {
-                g_lastpress_time = event.button.timestamp;
+                g_lastpress_time = onsGetTicks();
             }
             current_button_state.event_type = event.type;
             current_button_state.event_button = event.button.button;

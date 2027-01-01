@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include "ons_io_guard.h"
 
 #undef fopen
 
@@ -78,7 +79,10 @@ static ssize_t content_read(void *cookie, char *buffer, size_t size)
     if (wanted > INT_MAX) wanted = INT_MAX;
     int length = (int)wanted;
     int read = ons_content_try_read(stream->handle, (double)stream->position, buffer, length);
-    if (read < 0) read = ons_content_read(stream->handle, (double)stream->position, buffer, length);
+    if (read < 0) {
+        OnsWebIoScope io_scope;
+        read = ons_content_read(stream->handle, (double)stream->position, buffer, length);
+    }
     if (read < 0) {
         errno = EIO;
         return -1;
@@ -119,7 +123,11 @@ static int content_close(void *cookie)
 static FILE *open_content(const char *path)
 {
     double size = 0;
-    int handle = ons_content_open(path, &size);
+    int handle = 0;
+    {
+        OnsWebIoScope io_scope;
+        handle = ons_content_open(path, &size);
+    }
     if (handle <= 0) {
         errno = handle == 0 ? ENOENT : EIO;
         return NULL;

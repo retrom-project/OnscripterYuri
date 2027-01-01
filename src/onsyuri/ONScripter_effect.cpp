@@ -108,7 +108,7 @@ bool ONScripter::setEffect( EffectLink *effect )
 
 bool ONScripter::doEffect( EffectLink *effect, bool clear_dirty_region )
 {
-    effect_start_time = SDL_GetTicks();
+    effect_start_time = onsGetTicks();
     if ( effect_counter == 0 ) effect_start_time_old = effect_start_time - 1;
     //utils::printInfo("effect_counter %d timer between %d %d\n",effect_counter,effect_start_time,effect_start_time_old);
     effect_timer_resolution = effect_start_time - effect_start_time_old;

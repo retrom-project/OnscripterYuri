@@ -123,7 +123,7 @@ int ONScripter::waveCommand()
 
 int ONScripter::waittimerCommand()
 {
-    int count = script_h.readInt() + internal_timer - SDL_GetTicks();
+    int count = script_h.readInt() + internal_timer - onsGetTicks();
     if (count < 0) count = 0;
 
     event_mode = WAIT_TIMER_MODE;
@@ -1146,7 +1146,7 @@ int ONScripter::rmodeCommand()
 
 int ONScripter::resettimerCommand()
 {
-    internal_timer = SDL_GetTicks();
+    internal_timer = onsGetTicks();
 
     return RET_CONTINUE;
 }
@@ -1454,7 +1454,7 @@ int ONScripter::mp3stopCommand()
         // do a bgm fadeout
         Mix_HookMusicFinished( NULL );
         mp3fadeout_duration_internal = mp3fadeout_duration;
-        mp3fade_start = SDL_GetTicks();
+        mp3fade_start = onsGetTicks();
         timer_bgmfade_id = SDL_AddTimer(20, bgmfadeCallback, 0);
         setStr(&fadeout_music_file_name, music_file_name);
 
@@ -1555,7 +1555,7 @@ int ONScripter::mp3Command()
         if (mp3fadein_duration > 0) {
             // do a bgm fadein
             mp3fadein_duration_internal = mp3fadein_duration;
-            mp3fade_start = SDL_GetTicks();
+            mp3fade_start = onsGetTicks();
             timer_bgmfade_id = SDL_AddTimer(20, bgmfadeCallback,
                                             (void*)&timer_bgmfade_id);
 
@@ -2236,7 +2236,7 @@ int ONScripter::gettimerCommand()
     script_h.readInt();
 
     if ( gettimer_flag ){
-        script_h.setInt( &script_h.current_variable, SDL_GetTicks() - internal_timer );
+        script_h.setInt( &script_h.current_variable, onsGetTicks() - internal_timer );
     }
     else{
         script_h.setInt( &script_h.current_variable, btnwait_time );
@@ -3562,7 +3562,7 @@ int ONScripter::btnwaitCommand()
             //if ( usewheel_flag ) current_button_state.button = -5;
             //else                 current_button_state.button = -2;
         }
-        internal_button_timer = SDL_GetTicks();
+        internal_button_timer = onsGetTicks();
 
         if ( textbtn_flag ){
             event_mode |= WAIT_INPUT_MODE;
@@ -3590,7 +3590,7 @@ int ONScripter::btnwaitCommand()
         skip_mode &= ~SKIP_TO_EOL;
     }
 
-    btnwait_time = SDL_GetTicks() - internal_button_timer;
+    btnwait_time = onsGetTicks() - internal_button_timer;
     num_chars_in_sentence = 0;
 
     if (bexec_flag){
