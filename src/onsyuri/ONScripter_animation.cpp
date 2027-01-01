@@ -390,7 +390,7 @@ void ONScripter::parseTaggedString( AnimationInfo *anim )
             tmp->handler->setSpriteInfo(sprite_info, anim);
             anim->duration_list = new int[1];
             anim->duration_list[0] = tmp->interval;
-            anim->next_time = SDL_GetTicks() + tmp->interval;
+            anim->next_time = onsGetTicks() + tmp->interval;
             anim->is_animatable = true;
             utils::printInfo("setup a sprite for layer %d\n", anim->layer_no);
         } else
@@ -424,7 +424,7 @@ void ONScripter::parseTaggedString( AnimationInfo *anim )
                 for ( i=1 ; i<anim->num_of_cells ; i++ )
                     anim->duration_list[i] = anim->duration_list[0];
             }
-            anim->next_time = SDL_GetTicks() + anim->duration_list[0];
+            anim->next_time = onsGetTicks() + anim->duration_list[0];
         
             buffer++;
             anim->loop_mode = *buffer++ - '0'; // 3...no animation

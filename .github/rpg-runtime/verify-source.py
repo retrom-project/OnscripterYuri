@@ -78,7 +78,13 @@ def main() -> int:
     ))
     require("src/onsyuri/ons_content_web.cpp", (
         "ons-content-io-v1", "fopencookie", "ons_content_try_read",
-        "EM_ASYNC_JS(int, ons_content_read",
+        "EM_ASYNC_JS(int, ons_content_read", "OnsWebIoScope",
+    ))
+    require("src/onsyuri/ons_io_guard.h", (
+        "OnsIoGuardState", "onsGetTicks", "onsWebInstallIoGuard", "OnsWebIoScope",
+    ))
+    require("src/onsyuri/ons_io_guard.cpp", (
+        "SDL_SetEventFilter", "onsWebEventFilter", "onsyuri_host_io_stall_ms",
     ))
     require("src/onsyuri/ons_text_hook.h", (
         "kUtf8ShiftOut", "kUtf8ShiftIn", "TextHookTable",
@@ -109,6 +115,7 @@ def main() -> int:
     ))
     require("CMakeLists.txt", (
         "-sEXIT_RUNTIME=1", "src/onsyuri/ons_content_web.cpp",
+        "src/onsyuri/ons_io_guard.cpp",
         "src/onsyuri/ons_text_hook.cpp",
     ))
     return 0

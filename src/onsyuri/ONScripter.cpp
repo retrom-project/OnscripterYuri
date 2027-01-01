@@ -145,6 +145,7 @@ void ONScripter::initSDL()
         utils::printError("Couldn't initialize SDL: %s\n", SDL_GetError());
         exit(-1);
     }
+    onsWebInstallIoGuard();
 
     if( SDL_Init(SDL_INIT_AUDIO) < 0)
     {
@@ -742,7 +743,7 @@ int ONScripter::init()
     breakup_cells = NULL;
     breakup_mask = breakup_cellforms = NULL;
 
-    internal_timer = SDL_GetTicks();
+    internal_timer = onsGetTicks();
 
     trap_dist = NULL;
     resize_buffer = new unsigned char[16];

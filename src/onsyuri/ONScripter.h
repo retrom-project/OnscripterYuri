@@ -44,6 +44,7 @@
 #include <SDL2/SDL_mixer.h>
 #endif
 #include "ons_audio_web.h"
+#include "ons_io_guard.h"
 
 #if defined(USE_GLES)
 #include "renderer/gles_renderer.h"
